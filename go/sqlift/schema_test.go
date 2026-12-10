@@ -236,7 +236,7 @@ CREATE UNIQUE INDEX idx_users_email ON users(email);
 CREATE VIEW active_users AS SELECT id, name FROM users WHERE age > 18;
 CREATE TRIGGER trg_posts_delete AFTER DELETE ON posts BEGIN SELECT 1; END;
 `
-	const expectedHash = "e712ade60030bfb83109e2bc49ba2d6d3025ade275dffde2a33ea5279dc99c13"
+	const expectedHash = "v2:fb1221cc9500b63a08264d3dfae36308f355bd23a91b81d7fed3d195d4be4992"
 
 	s := mustParse(t, ddl)
 	got := s.Hash()

@@ -1,5 +1,8 @@
 #include <doctest/doctest.h>
 #include "test_helpers.h"
+#include <algorithm>
+#include <random>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -111,7 +114,7 @@ TEST_CASE("cross-language hash: known DDL produces expected SHA-256") {
         "CREATE TRIGGER trg_posts_delete AFTER DELETE ON posts BEGIN SELECT 1; END;";
 
     auto schema_str = parse_schema(ddl);
-    CHECK(schema_hash(schema_str) == "e712ade60030bfb83109e2bc49ba2d6d3025ade275dffde2a33ea5279dc99c13");
+    CHECK(schema_hash(schema_str) == "v2:fb1221cc9500b63a08264d3dfae36308f355bd23a91b81d7fed3d195d4be4992");
 }
 
 TEST_CASE("roundtrip: v1 to v2 to v3 breaking change rejected") {
@@ -134,4 +137,86 @@ TEST_CASE("roundtrip: v1 to v2 to v3 breaking change rejected") {
     CHECK(plan_has_data_dependent(plan_str));
     CHECK(apply_err(db.db, plan_str, SQLIFT_ALLOW_REBUILD)
           == SQLIFT_BREAKING_CHANGE_ERROR);
+}
+
+// Property: for a generated schema, applying it to an empty database and
+// extracting gives a schema that diffs empty against the parse of the DDL,
+// and changing any one generated table is seen by diff.
+TEST_CASE("property: generated schemas round-trip through apply and extract") {
+    std::mt19937 rng(20261210);
+    auto pick = [&](int n) { return static_cast<int>(rng() % static_cast<unsigned>(n)); };
+    const char* types[] = {"INTEGER", "TEXT", "REAL", "BLOB", ""};
+    // Names that look like keywords the text reader cares about.
+    const char* names[] = {"checked", "constraint_id", "uniq", "\"check\"",
+                           "\"a,b\"", "whereabouts", "generated_at", "n"};
+
+    auto gen_table = [&](int t) {
+        std::string name = "t" + std::to_string(t);
+        std::string sql = "CREATE TABLE " + name + " (\n  id INTEGER PRIMARY KEY";
+        int ncols = 1 + pick(5);
+        std::vector<std::string> cols;
+        bool untyped = false;
+        for (int c = 0; c < ncols; ++c) {
+            std::string col = std::string(names[pick(8)]);
+            if (std::find(cols.begin(), cols.end(), col) != cols.end()) continue;
+            cols.push_back(col);
+            const char* type = types[pick(5)];
+            if (!*type) untyped = true;
+            sql += ",\n  " + col + " " + type;
+            if (pick(4) == 0) sql += " NOT NULL DEFAULT 0";
+            if (pick(4) == 0) sql += " UNIQUE";
+            if (pick(4) == 0) sql += " CHECK (" + col + " <> 'x, CHECK (y)')";
+            if (pick(5) == 0) sql += " /* UNIQUE CHECK (1), comment */";
+        }
+        if (cols.size() >= 2 && pick(3) == 0)
+            sql += ",\n  UNIQUE (" + cols[0] + ", " + cols[1] + ")";
+        if (pick(3) == 0) sql += ",\n  CONSTRAINT positive CHECK (id > 0)";
+        if (t > 0 && pick(3) == 0)
+            sql += ",\n  FOREIGN KEY (id) REFERENCES t" + std::to_string(pick(t)) + "(id)";
+        sql += " -- ) UNIQUE, CHECK (1)\n)";
+        if (!untyped && pick(4) == 0) sql += " STRICT";
+        sql += ";\n";
+        if (!cols.empty() && pick(2) == 0) {
+            const char* forms[] = {"(%s)", "(%s DESC)", "(lower(%s))", "(%s) WHERE id > 1"};
+            std::string form = forms[pick(4)];
+            form.replace(form.find("%s"), 2, cols[0]);
+            sql += "CREATE INDEX ix_" + name + " ON " + name + form + ";\n";
+        }
+        if (pick(3) == 0)
+            sql += "CREATE VIEW v_" + name + " AS SELECT id FROM " + name + ";\n";
+        return sql;
+    };
+
+    for (int round = 0; round < 200; ++round) {
+        int ntables = 1 + pick(4);
+        std::vector<std::string> tables;
+        std::string ddl;
+        for (int t = 0; t < ntables; ++t) {
+            tables.push_back(gen_table(t));
+            ddl += tables.back();
+        }
+        CAPTURE(ddl);
+        auto desired = parse_schema(ddl.c_str());
+
+        TestDB db;
+        apply_plan(db.db, diff_schemas(extract_schema(db.db), desired));
+        auto leftover = json::parse(diff_schemas(extract_schema(db.db), desired));
+        CHECK(leftover["operations"].empty());
+
+        // Regenerate one table; if its text differs, diff must see a change
+        // and applying it must converge.
+        int victim = pick(ntables);
+        std::string changed_table = gen_table(victim);
+        if (changed_table == tables[victim]) continue;
+        std::string changed;
+        for (int t = 0; t < ntables; ++t)
+            changed += t == victim ? changed_table : tables[t];
+        CAPTURE(changed);
+        auto desired2 = parse_schema(changed.c_str());
+        auto plan2 = diff_schemas(extract_schema(db.db), desired2);
+        CHECK_FALSE(json::parse(plan2)["operations"].empty());
+        apply_plan(db.db, plan2, SQLIFT_ALLOW_ALL);
+        auto leftover2 = json::parse(diff_schemas(extract_schema(db.db), desired2));
+        CHECK(leftover2["operations"].empty());
+    }
 }

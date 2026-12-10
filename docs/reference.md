@@ -249,9 +249,11 @@ typedef struct sqlift_apply_options {
 #define SQLIFT_ALLOW_DESTRUCTIVE    (1u << 1)
 #define SQLIFT_ALLOW_LOOSEN         (1u << 2)
 #define SQLIFT_ALLOW_DATA_DEPENDENT (1u << 3)
+#define SQLIFT_ALLOW_DROP_DERIVED   (1u << 4)
 #define SQLIFT_ALLOW_NONE           0u
 #define SQLIFT_ALLOW_ALL            (SQLIFT_ALLOW_REBUILD | SQLIFT_ALLOW_DESTRUCTIVE \
-                                     | SQLIFT_ALLOW_LOOSEN | SQLIFT_ALLOW_DATA_DEPENDENT)
+                                     | SQLIFT_ALLOW_LOOSEN | SQLIFT_ALLOW_DATA_DEPENDENT \
+                                     | SQLIFT_ALLOW_DROP_DERIVED)
 
 int sqlift_apply(sqlift_db* db, const char* plan_json,
                  const sqlift_apply_options opts,
@@ -276,6 +278,9 @@ flags into `opts.allow`.
   - `SQLIFT_ALLOW_LOOSEN` -- rebuilds whose only changes are strict relaxations
     (drop CHECK/FK, NOT NULL becomes nullable). Independent of
     `SQLIFT_ALLOW_REBUILD`: a pure-loosening rebuild passes either gate.
+  - `SQLIFT_ALLOW_DROP_DERIVED` -- removing an index, view or trigger entirely.
+    They hold no rows, so this is narrower than `SQLIFT_ALLOW_DESTRUCTIVE`,
+    which also permits it.
   - `SQLIFT_ALLOW_DATA_DEPENDENT` -- changes whose success depends on existing
     data (nullable→NOT NULL, new FK or CHECK on an existing table, new NOT NULL
     column without DEFAULT). Combine with `SQLIFT_ALLOW_REBUILD`: the data-

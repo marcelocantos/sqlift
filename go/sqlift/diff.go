@@ -107,11 +107,16 @@ const (
 	// deterministic across instances.
 	AllowDataDependent AllowFlags = 1 << 3
 
+	// AllowDropDerived permits removing an index, view or trigger entirely.
+	// They hold no rows, so this is narrower than [AllowDestructive], which
+	// also permits it.
+	AllowDropDerived AllowFlags = 1 << 4
+
 	// AllowNone is the strictest policy: no rebuilds, no destructive ops.
 	AllowNone AllowFlags = 0
 
 	// AllowAll permits every currently-defined opt-in.
-	AllowAll AllowFlags = AllowRebuild | AllowDestructive | AllowLoosen | AllowDataDependent
+	AllowAll AllowFlags = AllowRebuild | AllowDestructive | AllowLoosen | AllowDataDependent | AllowDropDerived
 )
 
 // ApplyOptions controls the behavior of [Apply]. Zero value denies everything.

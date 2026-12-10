@@ -189,7 +189,7 @@ func TestHashFormatSnapshot(t *testing.T) {
 		},
 	}
 	// Hash input is "VTABLE notes USING fts5(body)\n" → sha256 hex.
-	const expected = "0653de74367965a76a24b08085cfd3840c714c10f8a8463fbdcbf62f33e65a35"
+	const expected = "v2:0653de74367965a76a24b08085cfd3840c714c10f8a8463fbdcbf62f33e65a35"
 	got := s.Hash()
 	if got != expected {
 		t.Errorf("Hash format snapshot drifted:\n  got  %s\n  want %s\n  "+

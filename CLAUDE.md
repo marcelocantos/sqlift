@@ -25,9 +25,9 @@ Three core operations exposed via the C API:
 
 Plus one action:
 
-4. **`sqlift_apply(db, plan_json, opts)`** -- execute the plan's SQL. `opts.allow` is a bitmask (`SQLIFT_ALLOW_REBUILD`, `SQLIFT_ALLOW_DESTRUCTIVE`, `SQLIFT_ALLOW_LOOSEN`, `SQLIFT_ALLOW_DATA_DEPENDENT`, `SQLIFT_ALLOW_ALL`); zero is the strictest policy (additive changes only).
+4. **`sqlift_apply(db, plan_json, opts)`** -- execute the plan's SQL. `opts.allow` is a bitmask (`SQLIFT_ALLOW_REBUILD`, `SQLIFT_ALLOW_DESTRUCTIVE`, `SQLIFT_ALLOW_LOOSEN`, `SQLIFT_ALLOW_DATA_DEPENDENT`, `SQLIFT_ALLOW_DROP_DERIVED`, `SQLIFT_ALLOW_ALL`); zero is the strictest policy (additive changes only).
 
-`sqlift_diff()` never touches a database. `sqlift_apply()` stores a SHA-256 hash in `_sqlift_state` for drift detection.
+`sqlift_diff()` never touches a database. `sqlift_apply()` runs the whole plan in one savepoint (a failure changes nothing), restores the caller's `foreign_keys` setting, and stores a SHA-256 hash in `_sqlift_state` for drift detection. The stored hash carries a model-version prefix (`v2:`); a stored value without it predates UNIQUE and column-CHECK modelling, is not compared, and is replaced on the next apply.
 
 ## Key design decisions
 
@@ -39,6 +39,8 @@ Plus one action:
 - **`raw_sql` excluded from equality.** SQLite doesn't update `sqlite_master.sql` after `ALTER TABLE ADD COLUMN`, so `Table`/`Index` equality is structural only.
 - **AddColumn fast path.** If the only change is appending nullable (or NOT NULL + DEFAULT) columns, use `ALTER TABLE ADD COLUMN` instead of a full rebuild.
 - **12-step rebuild.** Any other table modification uses SQLite's recommended rebuild sequence (disable FKs, savepoint, create new table, copy data, drop old, rename, recreate indexes/triggers, FK check, release, re-enable FKs).
+- **What the DDL text is read for.** SQLite itself parses the DDL (parse runs it in a `:memory:` database) and the PRAGMAs report columns, keys and UNIQUE constraints. The text is read only for what the PRAGMAs omit: CHECK constraints (table and column level), `GENERATED ALWAYS AS` expressions, constraint names, table options, and an index's column list and `WHERE` clause. That reading goes through `tokenize()`, which skips comments and treats quoted names and string literals as single tokens. Do not add substring searches over raw SQL.
+- **Views and triggers across a rebuild.** SQLite refuses the rebuild's rename while a view or trigger refers to a missing table, so the diff drops and recreates unchanged views and triggers that reach a rebuilt table. A trigger on the rebuilt table is created by the rebuild only.
 - **No logging dependency.** This is a library; the consumer owns logging. Errors are reported via error codes and message strings.
 
 ## Diff operation ordering

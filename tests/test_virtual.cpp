@@ -249,6 +249,6 @@ TEST_CASE("schema hash: cross-language snapshot for vtable") {
         }
     })json";
     const std::string expected =
-        "0653de74367965a76a24b08085cfd3840c714c10f8a8463fbdcbf62f33e65a35";
+        "v2:0653de74367965a76a24b08085cfd3840c714c10f8a8463fbdcbf62f33e65a35";
     CHECK(schema_hash(schema_json) == expected);
 }

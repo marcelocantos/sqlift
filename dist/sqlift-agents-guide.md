@@ -73,9 +73,11 @@ enum sqlift_error_type {
 #define SQLIFT_ALLOW_DESTRUCTIVE    (1u << 1)
 #define SQLIFT_ALLOW_LOOSEN         (1u << 2)
 #define SQLIFT_ALLOW_DATA_DEPENDENT (1u << 3)
+#define SQLIFT_ALLOW_DROP_DERIVED   (1u << 4)
 #define SQLIFT_ALLOW_NONE           0u
 #define SQLIFT_ALLOW_ALL            (SQLIFT_ALLOW_REBUILD | SQLIFT_ALLOW_DESTRUCTIVE \
-                                     | SQLIFT_ALLOW_LOOSEN | SQLIFT_ALLOW_DATA_DEPENDENT)
+                                     | SQLIFT_ALLOW_LOOSEN | SQLIFT_ALLOW_DATA_DEPENDENT \
+                                     | SQLIFT_ALLOW_DROP_DERIVED)
 ```
 
 #### Functions

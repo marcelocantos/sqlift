@@ -22,7 +22,7 @@ const (
 // Column represents a single column in a table.
 type Column struct {
 	Name          string        `json:"name"`
-	Type          string        `json:"type"`           // Uppercase. Empty if untyped.
+	Type          string        `json:"type"` // Uppercase. Empty if untyped.
 	NotNull       bool          `json:"notnull"`
 	DefaultValue  string        `json:"default_value"`  // Raw SQL expression; empty if no default.
 	PK            int           `json:"pk"`             // 0 = not PK, 1+ = position in composite PK.
@@ -47,11 +47,13 @@ func (c Column) Equal(o Column) bool {
 type CheckConstraint struct {
 	Name       string `json:"name"`       // empty if unnamed
 	Expression string `json:"expression"` // e.g. "age > 0"
+	// Column the CHECK is attached to; empty for a table-level constraint.
+	Column string `json:"column,omitempty"`
 }
 
-// Equal returns true if both name and expression match.
+// Equal returns true if name, expression and column match.
 func (c CheckConstraint) Equal(o CheckConstraint) bool {
-	return c.Name == o.Name && c.Expression == o.Expression
+	return c.Name == o.Name && c.Expression == o.Expression && c.Column == o.Column
 }
 
 // ForeignKey represents a foreign key constraint.
@@ -76,13 +78,16 @@ func (f ForeignKey) Equal(o ForeignKey) bool {
 // Table represents a database table.
 type Table struct {
 	Name             string            `json:"name"`
-	Columns          []Column          `json:"columns"`           // Ordered by cid.
+	Columns          []Column          `json:"columns"` // Ordered by cid.
 	ForeignKeys      []ForeignKey      `json:"foreign_keys"`
 	CheckConstraints []CheckConstraint `json:"check_constraints"`
-	PKConstraintName string            `json:"pk_constraint_name"` // empty if unnamed (cosmetic, excluded from Equal)
-	WithoutRowid     bool              `json:"without_rowid"`
-	Strict           bool              `json:"strict"`
-	RawSQL           string            `json:"raw_sql"` // Original CREATE TABLE from sqlite_master.
+	// UNIQUE constraints declared in the table body, each a column list,
+	// sorted. An explicit CREATE UNIQUE INDEX is an [Index] instead.
+	UniqueConstraints [][]string `json:"unique_constraints,omitempty"`
+	PKConstraintName  string     `json:"pk_constraint_name"` // empty if unnamed (cosmetic, excluded from Equal)
+	WithoutRowid      bool       `json:"without_rowid"`
+	Strict            bool       `json:"strict"`
+	RawSQL            string     `json:"raw_sql"` // Original CREATE TABLE from sqlite_master.
 }
 
 // Equal compares structural fields only, excluding RawSQL and PKConstraintName.
@@ -114,6 +119,14 @@ func (t Table) Equal(o Table) bool {
 			return false
 		}
 	}
+	if len(t.UniqueConstraints) != len(o.UniqueConstraints) {
+		return false
+	}
+	for i := range t.UniqueConstraints {
+		if !sliceEqual(t.UniqueConstraints[i], o.UniqueConstraints[i]) {
+			return false
+		}
+	}
 	return true
 }
 
@@ -124,7 +137,11 @@ type Index struct {
 	Columns     []string `json:"columns"`
 	Unique      bool     `json:"unique"`
 	WhereClause string   `json:"where_clause"` // Partial index; empty if not partial.
-	RawSQL      string   `json:"raw_sql"`      // Original CREATE INDEX from sqlite_master.
+	// Definition is the indexed column list as written, token-normalised.
+	// It carries expressions, COLLATE and ASC/DESC, which Columns does not.
+	// Empty when the producer did not record it.
+	Definition string `json:"definition,omitempty"`
+	RawSQL     string `json:"raw_sql"` // Original CREATE INDEX from sqlite_master.
 }
 
 // Equal compares structural fields only, excluding RawSQL.
@@ -133,7 +150,8 @@ func (idx Index) Equal(o Index) bool {
 		idx.TableName == o.TableName &&
 		sliceEqual(idx.Columns, o.Columns) &&
 		idx.Unique == o.Unique &&
-		idx.WhereClause == o.WhereClause
+		idx.WhereClause == o.WhereClause &&
+		(idx.Definition == "" || o.Definition == "" || idx.Definition == o.Definition)
 }
 
 // View represents a database view.
@@ -235,7 +253,12 @@ func (s Schema) Equal(o Schema) bool {
 	return true
 }
 
-// Hash returns a deterministic SHA-256 hex digest of the schema.
+// hashPrefix names the version of the schema model a hash covers. It must
+// match kHashPrefix in dist/sqlift.cpp.
+const hashPrefix = "v2:"
+
+// Hash returns a deterministic SHA-256 hex digest of the schema, prefixed
+// with the schema-model version.
 // The serialization format is identical to the C++ implementation
 // for cross-language drift detection.
 func (s Schema) Hash() string {
@@ -299,8 +322,20 @@ func (s Schema) Hash() string {
 				b.WriteString(" NAME=")
 				b.WriteString(chk.Name)
 			}
+			if chk.Column != "" {
+				b.WriteString(" COL=")
+				b.WriteString(chk.Column)
+			}
 			b.WriteString(" EXPR=")
 			b.WriteString(chk.Expression)
+			b.WriteByte('\n')
+		}
+		for _, uq := range table.UniqueConstraints {
+			b.WriteString("  UNIQUE")
+			for _, c := range uq {
+				b.WriteByte(' ')
+				b.WriteString(c)
+			}
 			b.WriteByte('\n')
 		}
 		b.WriteString("  ROWID=")
@@ -332,6 +367,10 @@ func (s Schema) Hash() string {
 		if idx.WhereClause != "" {
 			b.WriteString(" WHERE ")
 			b.WriteString(idx.WhereClause)
+		}
+		if idx.Definition != "" {
+			b.WriteString(" DEF ")
+			b.WriteString(idx.Definition)
 		}
 		b.WriteByte('\n')
 	}
@@ -374,7 +413,7 @@ func (s Schema) Hash() string {
 	}
 
 	sum := sha256.Sum256([]byte(b.String()))
-	return fmt.Sprintf("%x", sum)
+	return fmt.Sprintf("%s%x", hashPrefix, sum)
 }
 
 // sortedKeys returns the keys of a map in sorted order.

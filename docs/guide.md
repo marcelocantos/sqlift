@@ -235,6 +235,7 @@ COLUMN, etc.) are permitted. To allow more invasive operations, set bits in
 | `SQLIFT_ALLOW_REBUILD` / `AllowRebuild` | SQLite's 12-step table rebuild (column type change, dropping a CHECK/FK, reordering) |
 | `SQLIFT_ALLOW_DESTRUCTIVE` / `AllowDestructive` | Drops: tables, columns (via rebuild), indexes, views, triggers, virtual tables |
 | `SQLIFT_ALLOW_LOOSEN` / `AllowLoosen` | Pure-loosening rebuilds (drop CHECK/FK, NOT NULL→nullable). Lets you express a backwards-compatible-only policy |
+| `SQLIFT_ALLOW_DROP_DERIVED` / `AllowDropDerived` | Removing an index, view or trigger entirely. They hold no rows; `AllowDestructive` also permits it |
 | `SQLIFT_ALLOW_DATA_DEPENDENT` / `AllowDataDependent` | Changes whose success depends on existing data (nullable→NOT NULL, new FK/CHECK on existing table, new NOT NULL column without DEFAULT). Combine with `AllowRebuild` |
 | `SQLIFT_ALLOW_ALL` / `AllowAll` | Everything currently defined |
 

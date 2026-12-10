@@ -63,9 +63,13 @@ enum sqlift_error_type {
 // instances.
 #define SQLIFT_ALLOW_DATA_DEPENDENT (1u << 3)
 
+// Allow removing an index, view or trigger entirely. They hold no rows, so
+// this is narrower than SQLIFT_ALLOW_DESTRUCTIVE, which also permits it.
+#define SQLIFT_ALLOW_DROP_DERIVED (1u << 4)
+
 // Themed combinations.
 #define SQLIFT_ALLOW_NONE        0u
-#define SQLIFT_ALLOW_ALL         (SQLIFT_ALLOW_REBUILD | SQLIFT_ALLOW_DESTRUCTIVE | SQLIFT_ALLOW_LOOSEN | SQLIFT_ALLOW_DATA_DEPENDENT)
+#define SQLIFT_ALLOW_ALL         (SQLIFT_ALLOW_REBUILD | SQLIFT_ALLOW_DESTRUCTIVE | SQLIFT_ALLOW_LOOSEN | SQLIFT_ALLOW_DATA_DEPENDENT | SQLIFT_ALLOW_DROP_DERIVED)
 
 // Options controlling sqlift_apply policy. All fields default to 0 (deny).
 // Zero-init with `(sqlift_apply_options){0}` (C99) or `{}` (C++) for the
