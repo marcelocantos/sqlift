@@ -237,7 +237,9 @@ struct Schema {
 
     bool operator==(const Schema&) const = default;
 
-    std::string hash() const;
+    // model_v1: the hash as computed before UNIQUE constraints, column-level
+    // CHECKs and index definitions were modelled, with no version prefix.
+    std::string hash(bool model_v1 = false) const;
 };
 
 // --- parse.h ---
@@ -577,7 +579,7 @@ bool is_current_hash(const std::string& stored) {
     return stored.compare(0, kHashPrefix.size(), kHashPrefix) == 0;
 }
 
-std::string Schema::hash() const {
+std::string Schema::hash(bool model_v1) const {
     std::ostringstream oss;
     if (dialect == "postgres")
         oss << "DIALECT postgres\n";
@@ -610,12 +612,14 @@ std::string Schema::hash() const {
                 << " DELETE=" << fk.on_delete << '\n';
         }
         for (const auto& chk : table.check_constraints) {
+            if (model_v1 && !chk.column.empty()) continue;
             oss << "  CHECK";
             if (!chk.name.empty()) oss << " NAME=" << chk.name;
             if (!chk.column.empty()) oss << " COL=" << chk.column;
             oss << " EXPR=" << chk.expression << '\n';
         }
         for (const auto& uq : table.unique_constraints) {
+            if (model_v1) break;
             oss << "  UNIQUE";
             for (const auto& c : uq) oss << ' ' << c;
             oss << '\n';
@@ -630,7 +634,8 @@ std::string Schema::hash() const {
         oss << (idx.unique ? " UNIQUE" : "");
         for (const auto& c : idx.columns) oss << ' ' << c;
         if (!idx.where_clause.empty()) oss << " WHERE " << idx.where_clause;
-        if (!idx.definition.empty()) oss << " DEF " << idx.definition;
+        if (!model_v1 && !idx.definition.empty())
+            oss << " DEF " << idx.definition;
         oss << '\n';
     }
 
@@ -648,7 +653,7 @@ std::string Schema::hash() const {
                 << '(' << vt.args << ")\n";
     }
 
-    return kHashPrefix + sha256(oss.str());
+    return model_v1 ? sha256(oss.str()) : kHashPrefix + sha256(oss.str());
 }
 
 
@@ -3804,6 +3809,18 @@ char* sqlift_schema_hash(const char* schema_json,
     try {
         auto schema = sqlift::schema_from_json(schema_json);
         return dup_str(schema.hash());
+    } catch (const std::exception& e) {
+        set_error(err_type, err_msg, classify_exception(e), e.what());
+        return nullptr;
+    }
+}
+
+char* sqlift_schema_hash_v1(const char* schema_json,
+                            int* err_type, char** err_msg) {
+    clear_error(err_type, err_msg);
+    try {
+        auto schema = sqlift::schema_from_json(schema_json);
+        return dup_str(schema.hash(/*model_v1=*/true));
     } catch (const std::exception& e) {
         set_error(err_type, err_msg, classify_exception(e), e.what());
         return nullptr;

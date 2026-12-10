@@ -155,6 +155,13 @@ char* sqlift_detect_redundant_indexes(const char* schema_json,
 char* sqlift_schema_hash(const char* schema_json,
                          int* err_type, char** err_msg);
 
+// The hash as sqlift computed it before v0.19: no version prefix, and blind
+// to UNIQUE constraints, column-level CHECKs and index column lists. For
+// consumers that exchanged or persisted those hashes (sqlpipe's wire schema
+// fingerprint). New code should use sqlift_schema_hash.
+char* sqlift_schema_hash_v1(const char* schema_json,
+                            int* err_type, char** err_msg);
+
 // Execute a query that returns a single int64 value.
 // Returns 0 on success, non-zero on error.
 int sqlift_db_query_int64(sqlift_db* db, const char* sql,

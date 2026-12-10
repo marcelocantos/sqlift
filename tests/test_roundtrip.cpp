@@ -220,3 +220,31 @@ TEST_CASE("property: generated schemas round-trip through apply and extract") {
         CHECK(leftover2["operations"].empty());
     }
 }
+
+TEST_CASE("sqlift_schema_hash_v1 keeps the pre-v2 digest") {
+    // Same DDL as the cross-language snapshot above; this is the digest that
+    // snapshot carried before the hash was versioned.
+    auto ddl =
+        "CREATE TABLE users ("
+        "    id INTEGER PRIMARY KEY,"
+        "    name TEXT NOT NULL,"
+        "    email TEXT COLLATE NOCASE,"
+        "    age INTEGER CHECK(age > 0),"
+        "    FOREIGN KEY (id) REFERENCES users(id) ON DELETE CASCADE ON UPDATE NO ACTION"
+        ");"
+        "CREATE TABLE posts ("
+        "    id INTEGER PRIMARY KEY,"
+        "    user_id INTEGER NOT NULL REFERENCES users(id),"
+        "    title TEXT NOT NULL DEFAULT '',"
+        "    body TEXT"
+        ");"
+        "CREATE INDEX idx_posts_user ON posts(user_id);"
+        "CREATE UNIQUE INDEX idx_users_email ON users(email);"
+        "CREATE VIEW active_users AS SELECT id, name FROM users WHERE age > 18;"
+        "CREATE TRIGGER trg_posts_delete AFTER DELETE ON posts BEGIN SELECT 1; END;";
+    auto schema_str = parse_schema(ddl);
+    int et = 0;
+    char* em = nullptr;
+    CStr hash(sqlift_schema_hash_v1(schema_str.c_str(), &et, &em));
+    CHECK(hash.str() == "e712ade60030bfb83109e2bc49ba2d6d3025ade275dffde2a33ea5279dc99c13");
+}
