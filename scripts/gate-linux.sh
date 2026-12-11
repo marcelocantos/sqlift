@@ -45,9 +45,17 @@ if [ -z "$CV_VERSION" ]; then
 fi
 CV_VER=${CV_VERSION#v}
 
+# Only what git tracks: the tree a clone has. A copy of the whole directory
+# also takes build output and anything else left lying in it. The copy is
+# made here, not in the container, so this works from a checkout whose
+# .git is elsewhere (a submodule, a worktree).
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+git ls-files -z | tar --null -T - -cf - | tar -C "$stage" -xf -
+
 echo "→ Linux $PLATFORM ($IMAGE, cv $CV_VERSION)"
 docker run --rm --platform "$PLATFORM" \
-    -v "$PWD:/src:ro" \
+    -v "$stage:/src:ro" \
     -e DEBIAN_FRONTEND=noninteractive \
     -e CV_VERSION="$CV_VERSION" \
     -e CV_VER="$CV_VER" \
@@ -57,15 +65,10 @@ docker run --rm --platform "$PLATFORM" \
         set -euo pipefail
         apt-get update -qq
         apt-get install -y -qq build-essential curl ca-certificates pkg-config \
-            libpq-dev libsqlite3-dev git golang-go >/dev/null
+            libpq-dev libsqlite3-dev golang-go >/dev/null
         curl -fsSL "https://github.com/marcelocantos/cv/releases/download/${CV_VERSION}/cv-${CV_VER}-${CV_ARCH}.tar.gz" \
             | tar xz -C /usr/local/bin cv
-        # Only what git tracks: the tree a clone
-        # has. A copy of the whole directory also takes build output and
-        # anything else left lying in it.
-        mkdir /work
-        git -c safe.directory="*" -C /src ls-files -z \
-            | tar -C /src --null -T - -cf - | tar -C /work -xf -
+        cp -a /src /work
         cd /work
         cv test
         (cd go/sqlift && CGO_LDFLAGS=-lsqlite3 GOWORK=off go test -count=1 ./...)
