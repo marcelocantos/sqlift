@@ -10,9 +10,9 @@ background, see [Guide](guide.md).
 ## Version macros
 
 ```c
-#define SQLIFT_VERSION       "0.18.0"
+#define SQLIFT_VERSION       "0.19.0"
 #define SQLIFT_VERSION_MAJOR 0
-#define SQLIFT_VERSION_MINOR 18
+#define SQLIFT_VERSION_MINOR 19
 #define SQLIFT_VERSION_PATCH 0
 ```
 
