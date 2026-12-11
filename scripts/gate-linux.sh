@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Copyright 2026 The sqlift Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# Linux verification in Docker. Part of `make gate` (scripts/gate.sh);
+# `make gate-linux` runs it alone.
+# Live Postgres stays on the host gate (ephemeral postgres:16).
+# Usage: make gate-linux
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+if ! command -v docker >/dev/null 2>&1; then
+    echo "gate-linux: docker is required" >&2
+    exit 1
+fi
+
+PLATFORM="${GATE_LINUX_PLATFORM:-linux/arm64}"
+IMAGE="${GATE_LINUX_IMAGE:-ubuntu:24.04}"
+CV_REPO="marcelocantos/cv"
+
+if ! command -v gh >/dev/null 2>&1; then
+    echo "gate-linux: gh is required to fetch a cv release" >&2
+    exit 1
+fi
+case "$PLATFORM" in
+    linux/arm64) CV_ARCH=linux-arm64 ;;
+    linux/amd64) CV_ARCH=linux-amd64 ;;
+    *) echo "gate-linux: unsupported PLATFORM=$PLATFORM" >&2; exit 1 ;;
+esac
+
+# The newest cv release that has a binary for this platform. A release is
+# tagged before its binaries are uploaded, so the latest tag alone can
+# name a download that is not there yet.
+CV_VERSION=""
+for tag in $(gh release list --repo "$CV_REPO" --limit 10 --json tagName -q '.[].tagName'); do
+    if gh release view "$tag" --repo "$CV_REPO" --json assets -q '.assets[].name' |
+        grep -qx "cv-${tag#v}-${CV_ARCH}.tar.gz"; then
+        CV_VERSION="$tag"
+        break
+    fi
+done
+if [ -z "$CV_VERSION" ]; then
+    echo "gate-linux: no recent cv release has a ${CV_ARCH} binary" >&2
+    exit 1
+fi
+CV_VER=${CV_VERSION#v}
+
+echo "→ Linux $PLATFORM ($IMAGE, cv $CV_VERSION)"
+docker run --rm --platform "$PLATFORM" \
+    -v "$PWD:/src:ro" \
+    -e DEBIAN_FRONTEND=noninteractive \
+    -e CV_VERSION="$CV_VERSION" \
+    -e CV_VER="$CV_VER" \
+    -e CV_ARCH="$CV_ARCH" \
+    "$IMAGE" \
+    bash -lc '
+        set -euo pipefail
+        apt-get update -qq
+        apt-get install -y -qq build-essential curl ca-certificates pkg-config \
+            libpq-dev libsqlite3-dev git golang-go >/dev/null
+        curl -fsSL "https://github.com/marcelocantos/cv/releases/download/${CV_VERSION}/cv-${CV_VER}-${CV_ARCH}.tar.gz" \
+            | tar xz -C /usr/local/bin cv
+        # Only what git tracks: the tree a clone
+        # has. A copy of the whole directory also takes build output and
+        # anything else left lying in it.
+        mkdir /work
+        git -c safe.directory="*" -C /src ls-files -z \
+            | tar -C /src --null -T - -cf - | tar -C /work -xf -
+        cd /work
+        cv test
+        (cd go/sqlift && CGO_LDFLAGS=-lsqlite3 GOWORK=off go test -count=1 ./...)
+    '
+echo "✓ gate-linux"

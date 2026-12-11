@@ -7,25 +7,24 @@
 # per-dimension ratchet (below floor => DRIFT); `aspires` is the gap horizon;
 # `enforce` is intent-only and does not affect tiers.
 #
-# Honest init: C/Go SQLite schema-migration library. Tests and sanitizers run
-# on ubuntu+macos via cv/cgo CI; no Windows, no format/lint CI, no release.yml
-# (library — tags only), no in-repo bullseye.yaml (ledger is external).
+# Owner oracle is `make gate` (docker Postgres + cv test + sanitize + go).
+# No GitHub Actions. Library — tags only. No in-repo bullseye.yaml.
 
 schema_version: 1
 
 repo: sqlift
 aspires: 3
 floors:            # per-dimension held-tier ratchet; below floor => DRIFT
-  correctness: 2   # doctest + Go tests, ubuntu/macos CI, ASan/UBSan, bundle sync
+  correctness: 2   # make gate: doctest + sanitize + go test + bundle sync
   security: 2      # GitHub secret scanning + push protection
-  quality: 1       # -Wall -Wextra -Wpedantic + go vet in CI; no format/lint gate
+  quality: 1       # -Wall -Wextra -Wpedantic + go vet in the gate; no format/lint gate
   deps: 2          # vendored C++ deps + Go module with zero requires
   release: 2       # GitHub tags/releases, MINOR-only, STABILITY.md; no binaries
   governance: 2    # Apache-2.0 + README + .gitignore + squash-only
-  build: 2         # cvfile C++23; CI installs Go from go/sqlift/go.mod
+  build: 2         # cvfile C++23; the gate uses the machine's Go
   docs: 1          # guide/reference/STABILITY exist; no docs CI
   perf: 0          # no benchmark suite
-  vcs: 1           # default branch is master; no committed hooks
+  vcs: 1           # default branch is master; committed pre-push hook
   agent: 1         # CLAUDE.md + dist/sqlift-agents-guide.md; bullseye is external
 
 tiers:
@@ -65,39 +64,39 @@ items:
 
   - id: correctness.ci-cpp
     dim: correctness
-    desc: cv test + cv sanitize on ubuntu-latest and macos-latest (ci.yml test)
+    desc: cv test runs in the local owner gate
     state: enforced
     cadence: continuous
     enforce: blocking
     tier: 2
-    evidence: {ci_job: ci.yml#test}
+    evidence: {file: {path: scripts/gate.sh, matches: 'cv test'}}
 
   - id: correctness.ci-go
     dim: correctness
-    desc: go test and go vet on ubuntu-latest and macos-latest (ci.yml test-go)
+    desc: go test and go vet run in the local owner gate
     state: enforced
     cadence: continuous
     enforce: blocking
     tier: 2
-    evidence: {ci_job: ci.yml#test-go}
+    evidence: {file: {path: scripts/gate.sh, matches: 'go vet'}}
 
   - id: correctness.sanitize
     dim: correctness
-    desc: ASan/UBSan suite runs in CI
+    desc: ASan/UBSan suite runs in the local owner gate
     state: enforced
     cadence: continuous
     enforce: blocking
     tier: 2
-    evidence: {ci_step: {workflow: ci.yml, name: Sanitizer test}}
+    evidence: {file: {path: scripts/gate.sh, matches: 'cv sanitize'}}
 
   - id: correctness.bundle-sync
     dim: correctness
-    desc: CI fails if go/sqlift bundled sources drift from dist/
+    desc: Owner gate fails if go/sqlift bundled sources drift from dist/
     state: enforced
     cadence: continuous
     enforce: blocking
     tier: 2
-    evidence: {ci_step: {workflow: ci.yml, name: Verify bundled sources are in sync with dist/}}
+    evidence: {file: {path: scripts/gate.sh, matches: 'cv bundle'}}
 
   - id: correctness.go-examples
     dim: correctness
@@ -110,13 +109,24 @@ items:
 
   - id: correctness.windows
     dim: correctness
-    desc: CI matrix includes windows-latest
+    desc: Windows verification on the local Parallels VM
     state: planned
     cadence: continuous
     enforce: informational
     tier: 3
-    reason: CI matrix is ubuntu-latest and macos-latest only; no windows-latest job.
-    evidence: {absent: {file: {path: .github/workflows/ci.yml, matches: 'windows-latest'}}}
+    reason: >-
+      make gate-windows exists (ssh hms-vm) but the VM has no C++/cv
+      toolchain for this repo yet.
+    evidence: {absent: {file: {path: .github/workflows/ci.yml}}}
+
+  - id: correctness.postgres-live
+    dim: correctness
+    desc: PostgreSQL extract/parse-on/diff/apply is executed against a live server
+    state: present
+    cadence: continuous
+    enforce: warning
+    tier: 3
+    evidence: {file: {path: scripts/with-postgres.sh, matches: 'postgres:16'}}
 
   - id: correctness.fuzzing
     dim: correctness
@@ -198,9 +208,8 @@ items:
     cadence: once-must-hold
     enforce: warning
     tier: 3
-    reason: >-
-      .github/workflows/ci.yml has no top-level `permissions:` block.
-    evidence: {absent: {file: {path: .github/workflows/ci.yml, matches: '(?m)^permissions:'}}}
+    reason: No GitHub Actions workflows remain.
+    evidence: {absent: {file: {path: .github/workflows/ci.yml}}}
 
   - id: security.signed-releases
     dim: security
@@ -224,12 +233,12 @@ items:
 
   - id: quality.go-vet
     dim: quality
-    desc: go vet ./... runs in CI (test-go job)
+    desc: go vet ./... runs in the local owner gate
     state: present
     cadence: continuous
     enforce: warning
     tier: 1
-    evidence: {ci_step: {workflow: ci.yml, name: Vet}}
+    evidence: {file: {path: scripts/gate.sh, matches: 'go vet'}}
 
   - id: quality.clang-format
     dim: quality
@@ -272,12 +281,12 @@ items:
 
   - id: deps.notices
     dim: deps
-    desc: NOTICES records third-party licenses and versions
+    desc: NOTICE records third-party licenses and versions
     state: present
     cadence: once-must-hold
     enforce: warning
     tier: 1
-    evidence: {file: {path: NOTICES, matches: 'nlohmann/json'}}
+    evidence: {file: {path: NOTICE, matches: 'nlohmann/json'}}
 
   - id: deps.gomod
     dim: deps
@@ -306,7 +315,7 @@ items:
     tier: 3
     reason: >-
       Go module has zero third-party requires; C++ deps are vendored at pinned
-      versions (NOTICES). No .github/dependabot.yml for Actions either.
+      versions (NOTICE). No .github/dependabot.yml for Actions either.
     evidence: {absent: {file: {path: .github/dependabot.yml}}}
 
   - id: deps.gosum-absent
@@ -449,13 +458,12 @@ items:
 
   - id: build.go-version-file
     dim: build
-    desc: CI installs Go from go/sqlift/go.mod (go-version-file)
+    desc: Go module declares the toolchain version in go/sqlift/go.mod
     state: present
     cadence: continuous
     enforce: warning
     tier: 2
-    evidence:
-      {file: {path: .github/workflows/ci.yml, matches: 'go-version-file: go/sqlift/go.mod'}}
+    evidence: {file: {path: go/sqlift/go.mod, matches: '(?m)^go '}}
 
   - id: build.sanitize-target
     dim: build
@@ -547,22 +555,20 @@ items:
   - id: vcs.cv-gitignore
     dim: vcs
     desc: .cv/ (cv local state) is gitignored
-    state: planned
+    state: present
     cadence: once-must-hold
     enforce: warning
     tier: 2
-    reason: cvfile !clean removes .cv/ but .gitignore does not list it; untracked .cv/ exists locally.
-    evidence: {absent: {file: {path: .gitignore, matches: '(?m)^\.cv/'}}}
+    evidence: {file: {path: .gitignore, matches: '(?m)^\.cv/'}}
 
   - id: vcs.pre-commit-hook
     dim: vcs
-    desc: Committed git hooks (scripts/hooks) gate locally before commit
-    state: planned
+    desc: Committed git hooks (scripts/hooks) gate locally before push
+    state: present
     cadence: once-must-hold
     enforce: informational
     tier: 3
-    reason: No scripts/hooks; core.hooksPath is the default .git/hooks.
-    evidence: {absent: {file: {path: scripts/hooks/pre-commit}}}
+    evidence: {file: {path: scripts/hooks/pre-push, matches: 'make gate'}}
 
   # =================== AGENT-READINESS / ONBOARDING ====================
   - id: agent.claude-md

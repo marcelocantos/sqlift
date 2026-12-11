@@ -1,11 +1,37 @@
 # sqlift
 
+release_shipping: gated-push
+
+## Delivery
+
+Owner ships to `master` by gated push (`make gate`, then
+`git push origin master`). The gate writes a per-clone tree attestation;
+the pre-push hook checks that record instead of rerunning the suites.
+Do not open an owner PR. Inbound PRs from others stay. After clone:
+`git config core.hooksPath scripts/hooks`.
+
+## Gates
+
+profile: library
+override:
+  - pr-workflow: skip
+  - ci-green: skip
+
+The owner gate is local `make gate`: `cv test` against an ephemeral
+Docker Postgres, the same suite under ASan and UBSan, the `cv bundle`
+sync check, Go tests and vet, and `cv test` plus Go tests on Ubuntu in
+Docker, run on a copy of the tracked files only. Without Docker or `gh`
+the Linux stage fails the gate unless `SQLIFT_GATE_SKIP=linux` names it;
+the attestation records what ran. `/release` runs that gate. There are
+no GitHub Actions workflows.
+
 Declarative schema migration library (SQLite and Postgres). Two files in `dist/`: `sqlift.h` (C-only public header) and `sqlift.cpp` (all implementation). Postgres is wrapped via `sqlift_db_wrap_exec` — the public header does not include libpq.
 
 ## Build
 
 ```sh
-cv test       # build and run tests
+make gate     # owner oracle: see "Gates" above
+cv test       # build and run tests (Postgres too if PG* or SQLIFT_PG points at a server)
 cv lib        # build static library only
 cv sanitize   # build and run tests with ASan/UBSan
 cv clean      # remove build artifacts
@@ -75,9 +101,8 @@ downstream Go consumers can `go get` and build without any separate
 
 **dist/ is the source of truth.** When you edit `dist/sqlift.cpp`,
 `dist/sqlift.h`, or `vendor/include/nlohmann/json.hpp`, run `cv bundle`
-to refresh the copies under `go/sqlift/`, then commit the result. CI
-asserts the copies are in sync (the test-go job runs `cv bundle` and
-fails if `git diff` reports any change).
+to refresh the copies under `go/sqlift/`, then commit the result.
+`make gate` asserts the copies are in sync (`cv bundle`, then `git diff`).
 
 ## TODOs
 

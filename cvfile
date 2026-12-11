@@ -82,5 +82,9 @@ go/sqlift/include/nlohmann/LICENSE: vendor/include/nlohmann/LICENSE
 # cgo consumers can `go get` without a separate libsqlift.a build step.
 !bundle: $go_bundled
 
+# Owner gate. Postgres is an ephemeral docker postgres:16 (not host :5432).
+!gate:
+    /bin/bash ./scripts/with-postgres.sh /bin/bash ./scripts/gate.sh
+
 !clean:
     rm -rf build/ .cv/
