@@ -83,14 +83,42 @@ char*      sqlift_db_query_text(sqlift_db* db, const char* sql,
                                 char** err_msg);
 ```
 
-**Stable.** Opaque handle wrapping SQLite. Query functions are convenience
-helpers for tests and simple consumers.
+**Stable.** Opaque handle wrapping a SQLite connection or an executor.
+Query functions are convenience helpers for tests and simple consumers.
 
-Postgres (additive): `sqlift_db_wrap_exec(engine, sqlift_exec)` and
-`sqlift_parse_on(db, ddl)` wrap a live server without putting `libpq` in
-this header. `SQLIFT_ALLOW_REBUILD` on Postgres means `ALTER COLUMN TYPE`
-(table rewrite), not the SQLite 12-step rebuild. Schema JSON may include
-`"dialect":"postgres"`.
+```c
+typedef struct sqlite3 sqlite3;
+sqlift_db* sqlift_db_wrap_sqlite(sqlite3* handle,
+                                 int* err_type, char** err_msg);
+
+enum sqlift_engine {
+    SQLIFT_ENGINE_SQLITE   = 0,
+    SQLIFT_ENGINE_POSTGRES = 1,
+};
+
+typedef struct sqlift_exec {
+    void* ctx;
+    int (*exec)(void* ctx, const char* sql, char** err_msg);
+    int (*query)(void* ctx, const char* sql,
+                 void (*row)(void* row_ctx, int ncols, const char* const* cols),
+                 void* row_ctx, char** err_msg);
+} sqlift_exec;
+
+sqlift_db* sqlift_db_wrap_exec(int engine, sqlift_exec exec,
+                               int* err_type, char** err_msg);
+char*      sqlift_parse_on(sqlift_db* db, const char* ddl,
+                           int* err_type, char** err_msg);
+```
+
+**Fluid** (new in v0.19.0). `sqlift_db_wrap_sqlite` borrows an open
+connection. `sqlift_db_wrap_exec` and `sqlift_parse_on` wrap a live
+Postgres server without putting `libpq` in this header.
+`SQLIFT_ALLOW_REBUILD` on Postgres means `ALTER COLUMN TYPE` (table
+rewrite), not the SQLite 12-step rebuild. Schema JSON may include
+`"dialect":"postgres"`. On Postgres, apply runs in a transaction and
+writes its hash and version after the commit, and it keeps them in
+`sqlpipe._sqlift_state`: that schema name is its one consumer's and is
+not yet configurable.
 
 #### Core functions
 
@@ -115,10 +143,19 @@ char* sqlift_detect_redundant_indexes(const char* schema_json,
                                       int* err_type, char** err_msg);
 char* sqlift_schema_hash(const char* schema_json,
                          int* err_type, char** err_msg);
+char* sqlift_schema_hash_v1(const char* schema_json,
+                            int* err_type, char** err_msg);
 ```
 
-**Stable.** `detect_redundant_indexes` is also called automatically by
+**Stable**, except `sqlift_schema_hash_v1`, which is **Fluid** (new in
+v0.19.0). `detect_redundant_indexes` is also called automatically by
 `sqlift_diff()`, with results in the plan's `warnings` array.
+`sqlift_schema_hash` returns `"v2:"` followed by the SHA-256 in hex since
+v0.19.0 (67 characters; it was the 64 hex characters alone), and covers
+UNIQUE constraints, column-level CHECKs and index column lists.
+`sqlift_schema_hash_v1` is the hash as v0.18.0 computed it. The hash
+stored in `_sqlift_state` has the same prefix: a database a v0.19.0
+apply has touched is reported as drifted by a v0.18.0 apply.
 
 #### Memory management
 
@@ -134,10 +171,11 @@ freed with this function.
 **Schema JSON** (returned by `sqlift_parse`, `sqlift_extract`):
 
 Top-level keys: `tables`, `indexes`, `views`, `triggers`, `virtual_tables`
-(maps keyed by name). `virtual_tables` is omitted when empty so schemas
+(maps keyed by name), and optionally `dialect` and `schema`. `virtual_tables` is omitted when empty so schemas
 without virtual tables keep pre-feature JSON.
 
 Table fields: `name`, `columns`, `foreign_keys`, `check_constraints`,
+`unique_constraints` (new in v0.19.0; omitted when empty),
 `pk_constraint_name`, `without_rowid`, `strict`, `raw_sql`.
 
 Column fields: `name`, `type`, `notnull`, `default_value`, `pk`, `collation`,
@@ -146,10 +184,18 @@ Column fields: `name`, `type`, `notnull`, `default_value`, `pk`, `collation`,
 ForeignKey fields: `constraint_name`, `from_columns`, `to_table`, `to_columns`,
 `on_update`, `on_delete`.
 
-CheckConstraint fields: `name`, `expression`.
+CheckConstraint fields: `name`, `expression`, `column` (new in v0.19.0:
+the column a column-level CHECK is attached to; omitted for a table-level
+one).
 
 Index fields: `name`, `table_name`, `columns`, `unique`, `where_clause`,
-`raw_sql`.
+`definition` (new in v0.19.0: the column list as written; omitted when
+not recorded), `raw_sql`.
+
+A schema JSON written by v0.18.0 is still read. It has no
+`unique_constraints` and no column-level CHECKs, so diffing it against a
+v0.19.0 extract of the same database plans a `RebuildTable` for any table
+that has either.
 
 View fields: `name`, `sql`.
 
@@ -170,10 +216,15 @@ Operation fields: `type`, `object_name`, `description`, `sql`,
 
 Operation types: `CreateTable`, `DropTable`, `RebuildTable`, `AddColumn`,
 `CreateIndex`, `DropIndex`, `CreateView`, `DropView`, `CreateTrigger`,
-`DropTrigger`, `CreateVirtualTable`, `DropVirtualTable`.
+`DropTrigger`, `CreateVirtualTable`, `DropVirtualTable`, and on Postgres
+`DropColumn`, `AlterColumnType`, `SetNotNull`, `DropNotNull`, `SetDefault`,
+`DropDefault`, `AddConstraint`, `DropConstraint` (new in v0.19.0). On
+SQLite, adding a UNIQUE constraint or a column-level CHECK to an existing
+table is a data-dependent rebuild, and removing one is a loosening rebuild.
 
 `sqlift_diff` is pure and always serialises a plan. Data-dependent changes
-are tagged `data_dependent: true` on the `RebuildTable` op. The policy
+are tagged `data_dependent: true` on the `RebuildTable` op (SQLite) or on
+the Postgres op that makes the change. The policy
 gate is `sqlift_apply`, which returns `SQLIFT_BREAKING_CHANGE_ERROR` unless
 `SQLIFT_ALLOW_DATA_DEPENDENT` is set. Virtual-table changes are always
 drop+recreate (`DropVirtualTable` then `CreateVirtualTable`); there is no
@@ -247,6 +298,7 @@ type Column struct {
 type CheckConstraint struct {
     Name       string
     Expression string
+    Column     string   // New in v0.19.0; empty for a table-level CHECK.
 }
 
 type ForeignKey struct {
@@ -263,6 +315,7 @@ type Table struct {
     Columns          []Column
     ForeignKeys      []ForeignKey
     CheckConstraints []CheckConstraint
+    UniqueConstraints [][]string // New in v0.19.0.
     PKConstraintName string   // Cosmetic; excluded from Equal and Hash.
     WithoutRowid     bool
     Strict           bool
@@ -274,6 +327,7 @@ type Index struct {
     Columns         []string
     Unique          bool
     WhereClause     string
+    Definition      string   // New in v0.19.0: the column list as written.
     RawSQL          string   // Excluded from Equal and Hash.
 }
 
@@ -366,8 +420,9 @@ const (
     AllowDestructive   AllowFlags = 1 << 1
     AllowLoosen        AllowFlags = 1 << 2
     AllowDataDependent AllowFlags = 1 << 3
+    AllowDropDerived   AllowFlags = 1 << 4   // New in v0.19.0.
     AllowNone          AllowFlags = 0
-    AllowAll           AllowFlags = AllowRebuild | AllowDestructive | AllowLoosen | AllowDataDependent
+    AllowAll           AllowFlags = AllowRebuild | AllowDestructive | AllowLoosen | AllowDataDependent | AllowDropDerived
 )
 
 type ApplyOptions struct {
