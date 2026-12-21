@@ -272,7 +272,10 @@ flags into `opts.allow`.
   permits operations that are pure additions (CREATE TABLE/INDEX/VIEW/TRIGGER,
   CREATE VIRTUAL TABLE, ALTER TABLE ADD COLUMN). Available flags:
   - `SQLIFT_ALLOW_REBUILD` -- SQLite's 12-step rebuild (column type change,
-    drop CHECK/FK, reordering).
+    drop CHECK/FK, reordering). Rows keep their rowids, an AUTOINCREMENT table
+    never gives out an id again that it gave out before, and views and triggers,
+    temporary ones included, stay as they were. The statistics ANALYZE gathered
+    for the table are lost: run it again if the application uses it.
   - `SQLIFT_ALLOW_DESTRUCTIVE` -- drops (table, column, index, view, trigger,
     virtual table).
   - `SQLIFT_ALLOW_LOOSEN` -- rebuilds whose only changes are strict relaxations

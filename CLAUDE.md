@@ -66,7 +66,8 @@ Plus one action:
 - **AddColumn fast path.** If the only change is appending nullable (or NOT NULL + DEFAULT) columns, and every DEFAULT is a literal, use `ALTER TABLE ADD COLUMN` instead of a full rebuild.
 - **12-step rebuild.** Any other table modification uses SQLite's recommended rebuild sequence (disable FKs, savepoint, create new table, copy data, drop old, rename, recreate indexes/triggers, FK check, release, re-enable FKs).
 - **What the DDL text is read for.** SQLite itself parses the DDL (parse runs it in a `:memory:` database) and the PRAGMAs report columns, keys and UNIQUE constraints. The text is read only for what the PRAGMAs omit: CHECK constraints (table and column level), `GENERATED ALWAYS AS` expressions, constraint names, table options, and an index's column list and `WHERE` clause. That reading goes through `tokenize()`, which skips comments and treats quoted names and string literals as single tokens. Do not add substring searches over raw SQL.
-- **Views and triggers across a rebuild.** SQLite refuses the rebuild's rename while a view or trigger refers to a missing table, so the diff drops and recreates unchanged views and triggers that reach a rebuilt table. A trigger on the rebuilt table is created by the rebuild only.
+- **Views and triggers across a rebuild.** By default SQLite refuses the rebuild's rename while any view or trigger refers to a missing table. `apply()` turns `legacy_alter_table` on for the plan (and puts it back), so the rename looks at none of them, and the diff leaves them alone. Do not go back to dropping the ones that seem to refer to the table: names differ in case, the reader may be temporary or broken already. A trigger on the rebuilt table is created by the rebuild only, a temporary one by `apply()`, and one on a view that is replaced by phase 8.
+- **What else a rebuild carries over.** DROP TABLE forgets the `sqlite_sequence` entry of an AUTOINCREMENT table, and the copy would number the rowids of a table without INTEGER PRIMARY KEY anew; the rebuild SQL keeps both. ANALYZE's statistics for the table are not kept: run ANALYZE again.
 - **No logging dependency.** This is a library; the consumer owns logging. Errors are reported via error codes and message strings.
 
 ## Diff operation ordering
@@ -81,7 +82,7 @@ dist/
   sqlift.cpp      # All implementation (C++ types, logic, C wrapper)
   sqlift-agents-guide.md # Quick-start guide for AI coding agents
 cvfile            # cv build file
-tests/            # doctest suites (8 files, 152 tests) using C API with JSON
+tests/            # doctest suites (8 files, 176 tests) using C API with JSON
   test_helpers.h  # Test utilities (RAII wrappers, JSON convenience functions)
 docs/guide.md     # Concepts and workflows
 docs/reference.md # Complete API reference

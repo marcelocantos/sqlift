@@ -447,3 +447,157 @@ TEST_CASE("diff: a table made from JSON without its SQL keeps the brackets of an
     db.exec("INSERT INTO t (id) VALUES (1)");
     CHECK(db.query_text("SELECT n || k FROM t") == "n-5");
 }
+
+TEST_CASE("roundtrip: a rebuild never lets an AUTOINCREMENT table give an id out twice") {
+    // SQLite keeps the highest id a table ever gave out in sqlite_sequence,
+    // and DROP TABLE forgets it.
+    struct { const char* what; const char* before; int64_t next; } cases[] = {
+        {"the last rows deleted",
+         "INSERT INTO t (v) VALUES ('1'),('2'),('3'),('4'),('5'); DELETE FROM t WHERE id > 2;", 6},
+        {"all rows deleted",
+         "INSERT INTO t (v) VALUES ('1'),('2'),('3'); DELETE FROM t;", 4},
+        {"never used", "", 1},
+        {"a sequence raised by hand",
+         "INSERT INTO t (v) VALUES ('1'); UPDATE sqlite_sequence SET seq = 41 WHERE name = 't';", 42},
+        {"a sequence lowered by hand",
+         "INSERT INTO t (id, v) VALUES (9, '9'); UPDATE sqlite_sequence SET seq = 3 WHERE name = 't';", 10},
+        {"its row deleted by hand",
+         "INSERT INTO t (id, v) VALUES (9, '9'); DELETE FROM sqlite_sequence WHERE name = 't';", 10},
+    };
+    for (const auto& c : cases) {
+        CAPTURE(c.what);
+        TestDB db;
+        db.exec("CREATE TABLE t (id INTEGER PRIMARY KEY AUTOINCREMENT, v TEXT);"
+                "CREATE TABLE other (id INTEGER PRIMARY KEY AUTOINCREMENT);"
+                "INSERT INTO other VALUES (100)");
+        db.exec(c.before);
+        // Twice: what the first rebuild leaves, the second must find.
+        for (const char* type : {"INTEGER", "BLOB"}) {
+            const auto desired = parse_schema((std::string(
+                "CREATE TABLE t (id INTEGER PRIMARY KEY AUTOINCREMENT, v ") + type + ");"
+                "CREATE TABLE other (id INTEGER PRIMARY KEY AUTOINCREMENT);").c_str());
+            apply_plan(db.db, diff_schemas(extract_schema(db.db), desired), SQLIFT_ALLOW_ALL);
+        }
+        CHECK(db.query_int64("SELECT count(*) FROM sqlite_sequence WHERE name = 't'") <= 1);
+        CHECK(db.query_int64("SELECT count(*) FROM sqlite_sequence WHERE name NOT IN ('t', 'other')") == 0);
+        CHECK(db.query_int64("SELECT seq FROM sqlite_sequence WHERE name = 'other'") == 100);
+        db.exec("INSERT INTO t (v) VALUES (x'00')");
+        CHECK(db.query_int64("SELECT max(id) FROM t") == c.next);
+    }
+    // A table that becomes AUTOINCREMENT, or stops being so, in a rebuild.
+    for (bool to : {true, false}) {
+        CAPTURE(to);
+        const std::string with = "INTEGER PRIMARY KEY AUTOINCREMENT, v ", without = "INTEGER PRIMARY KEY, v ";
+        TestDB db;
+        db.exec(("CREATE TABLE t (id " + (to ? without : with) + "TEXT);"
+                 "INSERT INTO t VALUES (7, 'x')").c_str());
+        apply_plan(db.db, diff_schemas(extract_schema(db.db), parse_schema(
+            ("CREATE TABLE t (id " + (to ? with : without) + "BLOB);").c_str())), SQLIFT_ALLOW_ALL);
+        db.exec("INSERT INTO t (v) VALUES ('y')");
+        CHECK(db.query_int64("SELECT max(id) FROM t") == 8);
+    }
+}
+
+TEST_CASE("roundtrip: a rebuild keeps the rowids of a table that does not name them") {
+    struct { const char* from; const char* to; const char* rowid; } cases[] = {
+        {"(k TEXT PRIMARY KEY, v TEXT)", "(k TEXT PRIMARY KEY, v BLOB)", "rowid"},
+        {"(k TEXT, v TEXT)", "(k TEXT, v BLOB)", "rowid"},
+        // A column may take the name, and another is left for the rowid.
+        {"(k TEXT, v TEXT, RowId TEXT)", "(k TEXT, v BLOB, RowId TEXT)", "_rowid_"},
+        {"(k TEXT, v TEXT)", "(k TEXT, v BLOB, rowid TEXT)", "_rowid_"},
+        // A key that was the rowid stays it.
+        {"(k INTEGER PRIMARY KEY, v TEXT)", "(k INTEGER PRIMARY KEY, v BLOB)", "rowid"},
+        {"(k INTEGER PRIMARY KEY, v TEXT)", "(k INT, v TEXT)", "rowid"},
+        // And one that the table gains is it.
+        {"(k TEXT, v TEXT)", "(id INTEGER PRIMARY KEY, k TEXT, v TEXT)", "id"},
+    };
+    for (const auto& c : cases) {
+        CAPTURE(c.from);
+        CAPTURE(c.to);
+        TestDB db;
+        db.exec((std::string("CREATE TABLE t ") + c.from + ";"
+                 "INSERT INTO t (k, v) VALUES (1, 'a'), (2, 'b'), (3, 'c');"
+                 "DELETE FROM t WHERE k = 2").c_str());
+        apply_plan(db.db, diff_schemas(extract_schema(db.db), parse_schema(
+            (std::string("CREATE TABLE t ") + c.to + ";").c_str())), SQLIFT_ALLOW_ALL);
+        CHECK(db.query_text((std::string("SELECT group_concat(") + c.rowid +
+                             " || k, ';') FROM (SELECT " + c.rowid + ", k FROM t ORDER BY k)").c_str()) ==
+              "11;33");
+    }
+    // Where there is none, or it cannot be named, the rows are what counts.
+    for (auto [from, to] : {
+            std::pair{"(k TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID", "(k TEXT PRIMARY KEY, v BLOB)"},
+            std::pair{"(k TEXT PRIMARY KEY, v TEXT)", "(k TEXT PRIMARY KEY, v BLOB) WITHOUT ROWID"},
+            std::pair{"(k TEXT, v TEXT, rowid, oid, _rowid_)", "(k TEXT, v BLOB, rowid, oid, _rowid_)"},
+            // The rowid of a row whose key changes with its type is the new key.
+            std::pair{"(k TEXT PRIMARY KEY, v TEXT)", "(k INTEGER PRIMARY KEY, v TEXT)"}}) {
+        CAPTURE(from);
+        CAPTURE(to);
+        TestDB db;
+        db.exec((std::string("CREATE TABLE t ") + from +
+                 "; INSERT INTO t (k, v) VALUES (5, 'a'), (3, 'c')").c_str());
+        apply_plan(db.db, diff_schemas(extract_schema(db.db), parse_schema(
+            (std::string("CREATE TABLE t ") + to + ";").c_str())), SQLIFT_ALLOW_ALL);
+        CHECK(db.query_text("SELECT group_concat(k || v, ';') FROM (SELECT k, v FROM t ORDER BY k)") == "3c;5a");
+    }
+}
+
+TEST_CASE("roundtrip: a rebuild leaves every view and trigger as it was") {
+    // Whatever way they name the table, wherever they are, and whether or not
+    // they were in order before: none of it is the migration's business.
+    const char* cases[] = {
+        "CREATE VIEW v AS SELECT id FROM t",
+        "CREATE VIEW v AS SELECT id FROM T",
+        "CREATE VIEW v AS SELECT id FROM t; CREATE VIEW w AS SELECT id FROM V",
+        "CREATE VIEW v AS SELECT id FROM nowhere",
+        "CREATE VIEW v AS SELECT gone FROM t",
+        "CREATE TEMP VIEW v AS SELECT id FROM t",
+        "CREATE VIEW v AS SELECT id FROM t; CREATE TRIGGER g INSTEAD OF INSERT ON V BEGIN SELECT 1; END",
+        "CREATE TRIGGER g AFTER INSERT ON o BEGIN INSERT INTO T (id) VALUES (new.id); END",
+        "CREATE TEMP TRIGGER g AFTER INSERT ON o BEGIN INSERT INTO t (id) VALUES (new.id); END",
+        "CREATE TRIGGER g AFTER INSERT ON o BEGIN INSERT INTO nowhere VALUES (1); END",
+        "CREATE TRIGGER g AFTER INSERT ON t BEGIN INSERT INTO o VALUES (new.id); END",
+        "CREATE TRIGGER g AFTER INSERT ON T BEGIN INSERT INTO o VALUES (new.id); END",
+        "CREATE TEMP TRIGGER g AFTER INSERT ON t BEGIN INSERT INTO o VALUES (new.id); END",
+        "CREATE TRIGGER temp.\"g h\" AFTER INSERT ON main.T BEGIN INSERT INTO o VALUES (new.id); END",
+        "CREATE TEMP TRIGGER \"g h\" AFTER INSERT ON main.T BEGIN INSERT INTO o VALUES (new.id); END",
+    };
+    const char* objects =
+        "SELECT ifnull(group_concat(x, char(10)), '') FROM (SELECT type || name || sql AS x FROM "
+        "(SELECT * FROM sqlite_master UNION ALL SELECT * FROM sqlite_temp_master) "
+        "WHERE type IN ('view', 'trigger') ORDER BY 1)";
+    for (const char* sql : cases) {
+        for (int legacy : {0, 1}) {
+            CAPTURE(sql);
+            CAPTURE(legacy);
+            TestDB db;
+            db.exec("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT); CREATE TABLE o (id INTEGER PRIMARY KEY)");
+            db.exec(sql);
+            db.exec(("PRAGMA legacy_alter_table = " + std::to_string(legacy)).c_str());
+            const auto before = db.query_text(objects);
+            CHECK(before != "");
+            const auto was = extract_schema(db.db);
+            auto desired = json::parse(was);
+            desired["tables"]["t"] = json::parse(parse_schema(
+                "CREATE TABLE t (id INTEGER PRIMARY KEY, v BLOB);"))["tables"]["t"];
+            apply_plan(db.db, diff_schemas(was, desired.dump()), SQLIFT_ALLOW_REBUILD);
+            CHECK(db.query_text("SELECT type FROM pragma_table_info('t') WHERE name = 'v'") == "BLOB");
+            CHECK(db.query_text(objects) == before);
+            CHECK(db.query_int64("PRAGMA legacy_alter_table") == legacy);
+        }
+    }
+}
+
+TEST_CASE("roundtrip: a view made again keeps its triggers") {
+    for (const char* on : {"v", "V"}) {
+        CAPTURE(on);
+        TestDB db;
+        db.exec("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT); CREATE VIEW v AS SELECT id FROM t");
+        db.exec((std::string("CREATE TRIGGER g INSTEAD OF INSERT ON ") + on + " BEGIN SELECT 1; END").c_str());
+        auto desired = json::parse(extract_schema(db.db));
+        desired["views"]["v"]["sql"] = "CREATE VIEW v AS SELECT id, v FROM t";
+        apply_plan(db.db, diff_schemas(extract_schema(db.db), desired.dump()), SQLIFT_ALLOW_ALL);
+        CHECK(db.query_text("SELECT sql FROM sqlite_master WHERE name = 'v'") == "CREATE VIEW v AS SELECT id, v FROM t");
+        CHECK(db.query_int64("SELECT count(*) FROM sqlite_master WHERE name = 'g'") == 1);
+    }
+}

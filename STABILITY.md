@@ -485,7 +485,9 @@ minors through this snapshot (v0.20.0) added virtual-table ops, richer
 apply-error messages, Postgres through `sqlift_db_wrap_exec`, and
 `sqlift_schema_hash_v1` and a column's `fill` as additive surface. v0.20.0
 also refuses to rebuild a table that has rows for a new column whose DEFAULT
-depends on when or where it is evaluated, unless the column has a `fill`. Four consecutive minor releases
+depends on when or where it is evaluated, unless the column has a `fill`, and
+a rebuild keeps rowids and the AUTOINCREMENT high-water mark and leaves views
+and triggers elsewhere alone (no `DropView`/`CreateView` pairs for them). Four consecutive minor releases
 with no breaking changes are needed before 1.0 eligibility.
 
 ## Out of scope for 1.0
