@@ -287,7 +287,7 @@ TEST_CASE("roundtrip: a column with any default can be added to a table that has
              // Expressions: SQLite refuses to add them to a table with rows.
              {"('a' || 'b')", "ab", true}, {"(1 + 2)", "3", true}, {"(abs(-4))", "4", true},
              {"(CASE WHEN 1 THEN 'x' ELSE 'y' END)", "x", true},
-             {"(length(CURRENT_TIMESTAMP))", "19", true}}) {
+             {"(length(lower('N') || char(65)))", "2", true}}) {
         CAPTURE(c.def);
         for (std::string added : {" DEFAULT ", " NOT NULL DEFAULT "}) {
             const std::string to = "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT, n" +
@@ -300,20 +300,48 @@ TEST_CASE("roundtrip: a column with any default can be added to a table that has
                   std::string("1a") + c.value + ";2b" + c.value);
         }
     }
-    // The three words that are not constants, in any case.
-    for (std::string word : {"CURRENT_TIMESTAMP", "current_date", "Current_Time"}) {
-        CAPTURE(word);
-        CHECK(migrated(from, rows, "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT, n TEXT NOT NULL"
-                       " DEFAULT " + word + ");", "id || (length(n) > 7)") == "11;21");
+}
+
+TEST_CASE("roundtrip: a default of the moment or of the database is no value for rows already there") {
+    // Every way to say "now" and "any".
+    const std::string from = "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT);";
+    for (std::string def : {"CURRENT_TIMESTAMP", "current_date", "Current_Time", "(datetime('now'))",
+                            "(length(CURRENT_TIMESTAMP))", "(unixepoch())", "(randomblob(16))",
+                            "(random() % 7)"}) {
+        for (bool last : {true, false}) {
+            CAPTURE(def);
+            CAPTURE(last);
+            const std::string added = "n TEXT NOT NULL DEFAULT " + def;
+            const std::string to = "CREATE TABLE t (id INTEGER PRIMARY KEY, " +
+                                   (last ? "v TEXT, " + added : added + ", v TEXT") + ");";
+            TestDB db;
+            db.exec((from + "INSERT INTO t VALUES (1, 'a'), (2, 'b')").c_str());
+            const auto before = extract_schema(db.db);
+            const auto plan = diff_schemas(before, parse_schema(to.c_str()));
+            CHECK_THROWS_WITH(apply_plan(db.db, plan, SQLIFT_ALLOW_ALL),
+                              doctest::Contains("Table 't' has rows, and the DEFAULT of its new column 'n'"));
+            CHECK(extract_schema(db.db) == before);
+            // Said outright, it will do: evaluated for each row.
+            auto desired = json::parse(parse_schema(to.c_str()));
+            for (auto& col : desired["tables"]["t"]["columns"]) {
+                if (col["name"] == "n") col["fill"] = def;
+            }
+            apply_plan(db.db, diff_schemas(before, desired.dump()), SQLIFT_ALLOW_ALL);
+            CHECK(db.query_int64("SELECT count(n) FROM t") == 2);
+            if (def == "(randomblob(16))") CHECK(db.query_int64("SELECT count(DISTINCT n) FROM t") == 2);
+            // With no rows there is nothing to say.
+            TestDB empty;
+            empty.exec(from.c_str());
+            CHECK_NOTHROW(apply_plan(empty.db, diff_schemas(extract_schema(empty.db), parse_schema(to.c_str()))));
+        }
     }
 }
 
-TEST_CASE("roundtrip: a default evaluated anew for each row stays so") {
-    TestDB db;
-    db.exec("CREATE TABLE t (id INTEGER PRIMARY KEY); INSERT INTO t VALUES (1), (2), (3)");
-    apply_plan(db.db, diff_schemas(extract_schema(db.db), parse_schema(
-        "CREATE TABLE t (id INTEGER PRIMARY KEY, u BLOB NOT NULL DEFAULT (randomblob(16)));")));
-    CHECK(db.query_int64("SELECT count(DISTINCT u) FROM t WHERE length(u) = 16") == 3);
+TEST_CASE("diff: a default only the application's functions can work out is taken for one that differs") {
+    // Where it has them it may well be the name of the device.
+    const auto plan = json::parse(diff_schemas(parse_schema("CREATE TABLE t (id INTEGER PRIMARY KEY);"),
+        parse_schema("CREATE TABLE t (id INTEGER PRIMARY KEY, site TEXT DEFAULT (here()), n INT DEFAULT (1 + 1));")));
+    CHECK(plan["operations"][0]["unfilled"] == json::array({"site"}));
 }
 
 TEST_CASE("roundtrip: an expression default is added to every kind of table") {

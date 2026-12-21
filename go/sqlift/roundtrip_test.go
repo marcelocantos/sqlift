@@ -185,3 +185,23 @@ func TestRoundtrip(t *testing.T) {
 		}
 	})
 }
+
+// A DEFAULT of the moment says nothing of rows already there. The refusal
+// has to survive the plan's trip through Go, and so does the fill.
+func TestDefaultOfTheMomentNeedsAFill(t *testing.T) {
+	db := openMemory(t)
+	mustExec(t, db, "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT); INSERT INTO t VALUES (1, 'a')")
+	current := mustExtract(t, db)
+	desired := mustParse(t, "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT, at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);")
+
+	var refused *BreakingChangeError
+	if err := Apply(db, mustDiff(t, current, desired), ApplyOptions{Allow: AllowAll}); !errors.As(err, &refused) {
+		t.Fatalf("no fill: got %v, want a BreakingChangeError", err)
+	}
+	desired.Tables["t"].Columns[2].Fill = "'before ' || v"
+	mustApply(t, db, mustDiff(t, current, desired))
+	at, err := db.QueryText("SELECT at FROM t")
+	if err != nil || at != "before a" {
+		t.Fatalf("filled: got %q, %v", at, err)
+	}
+}

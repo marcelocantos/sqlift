@@ -521,7 +521,7 @@ out of `tables`.
 | `collation` | string | e.g. `"NOCASE"`. Empty = default (BINARY). |
 | `generated` | int | 0 = normal, 2 = virtual, 3 = stored |
 | `generated_expr` | string | e.g. `"first_name \|\| ' ' \|\| last_name"`. Empty if not generated. |
-| `fill` | string | Optional, SQLite only. Set it on a column of the desired schema: an SQL expression over the table as it was (`"upper(who)"`), which gives each row already there its value when the migration adds the column, by a rebuild. Without it those rows take the DEFAULT. Not part of the schema: neither the diff nor the hash compares it, and on a column the table already has it does nothing. |
+| `fill` | string | Optional, SQLite only. Set it on a column of the desired schema: an SQL expression over the table as it was (`"upper(who)"`), which gives each row already there its value when the migration adds the column, by a rebuild. Without it those rows take the DEFAULT, if that gives the same value whenever and wherever it is evaluated; one that does not (`CURRENT_TIMESTAMP`, `random()`, an application's function) is refused by `sqlift_apply()` when the table has rows. Not part of the schema: neither the diff nor the hash compares it, and on a column the table already has it does nothing. |
 
 **Table fields:**
 
@@ -617,6 +617,7 @@ Returned by `sqlift_diff()`. Accepted by `sqlift_apply()`.
 | `requires_rebuild` | bool | Whether this operation requires SQLite's 12-step table rebuild (only `RebuildTable` ops set this) |
 | `loosens_only` | bool | Whether every change in this rebuild is a strict relaxation (drop CHECK/FK, NOT NULL→nullable). Only ever true on `RebuildTable` ops |
 | `data_dependent` | bool | Whether the operation's success depends on existing data (nullable→NOT NULL, new FK/CHECK on existing table, new NOT NULL column without DEFAULT) |
+| `unfilled` | array | Omitted when empty. New columns whose DEFAULT depends on when or where it is evaluated and that have no `fill`. `sqlift_apply()` refuses the operation if the table has rows |
 
 **Operation types:** `CreateTable`, `DropTable`, `RebuildTable`, `AddColumn`,
 `CreateIndex`, `DropIndex`, `CreateView`, `DropView`, `CreateTrigger`,

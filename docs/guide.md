@@ -462,6 +462,13 @@ DEFAULT value (or NULL if no default is specified), evaluated in the database
 being migrated. To give the rows already there another value, set the column's
 `fill` in the desired schema's JSON (`Column.Fill` in Go).
 
+A DEFAULT that depends on when or where it is evaluated (`CURRENT_TIMESTAMP`,
+`(random())`, a function of the application's) says nothing of a row written
+before. If the table has rows and the column has no `fill`, `sqlift_apply()`
+refuses with `SQLIFT_BREAKING_CHANGE_ERROR`, whatever the flags, and changes
+nothing. If the value of the moment will do for the old rows, say so: set
+`fill` to the DEFAULT's own expression.
+
 Step 1 cannot take effect inside a transaction. There, with foreign keys on,
 dropping the old table would carry out `ON DELETE CASCADE`, `SET NULL` or
 `SET DEFAULT` on the rows that refer to it, so `sqlift_apply()` refuses the

@@ -213,7 +213,8 @@ Top-level: `version` (int, currently 1), `operations` (array), `warnings`
 (array).
 
 Operation fields: `type`, `object_name`, `description`, `sql`,
-`destructive`, `requires_rebuild`, `loosens_only`, `data_dependent`.
+`destructive`, `requires_rebuild`, `loosens_only`, `data_dependent`,
+`unfilled` (optional; new in v0.20.0).
 
 Operation types: `CreateTable`, `DropTable`, `RebuildTable`, `AddColumn`,
 `CreateIndex`, `DropIndex`, `CreateView`, `DropView`, `CreateTrigger`,
@@ -482,7 +483,9 @@ The error type is unchanged; the call-site differs. Two opt-in flags
 (`SQLIFT_ALLOW_LOOSEN`, `SQLIFT_ALLOW_DATA_DEPENDENT`) are additive. Later
 minors through this snapshot (v0.20.0) added virtual-table ops, richer
 apply-error messages, Postgres through `sqlift_db_wrap_exec`, and
-`sqlift_schema_hash_v1` and a column's `fill` as additive surface. Four consecutive minor releases
+`sqlift_schema_hash_v1` and a column's `fill` as additive surface. v0.20.0
+also refuses to rebuild a table that has rows for a new column whose DEFAULT
+depends on when or where it is evaluated, unless the column has a `fill`. Four consecutive minor releases
 with no breaking changes are needed before 1.0 eligibility.
 
 ## Out of scope for 1.0

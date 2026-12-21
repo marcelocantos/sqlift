@@ -84,6 +84,7 @@ type jsonOperation struct {
 	RequiresRebuild bool     `json:"requires_rebuild"`
 	LoosensOnly     bool     `json:"loosens_only"`
 	DataDependent   bool     `json:"data_dependent"`
+	Unfilled        []string `json:"unfilled,omitempty"`
 }
 
 // jsonWarning is the wire representation of a [Warning].
@@ -124,6 +125,7 @@ func ToJSON(plan MigrationPlan) ([]byte, error) {
 			RequiresRebuild: op.RequiresRebuild,
 			LoosensOnly:     op.LoosensOnly,
 			DataDependent:   op.DataDependent,
+			Unfilled:        op.Unfilled,
 		})
 	}
 	for _, w := range plan.Warnings() {
@@ -271,6 +273,12 @@ func FromJSON(data []byte) (MigrationPlan, error) {
 				return MigrationPlan{}, &JSONError{Msg: "Operation 'data_dependent' must be boolean"}
 			}
 		}
+		var unfilled []string
+		if ufRaw, ok := opMap["unfilled"]; ok {
+			if err := json.Unmarshal(ufRaw, &unfilled); err != nil {
+				return MigrationPlan{}, &JSONError{Msg: "Operation 'unfilled' must be an array of strings"}
+			}
+		}
 
 		// Validate that the first SQL statement starts with the expected prefix.
 		if len(sqlStmts) > 0 {
@@ -293,6 +301,7 @@ func FromJSON(data []byte) (MigrationPlan, error) {
 			RequiresRebuild: requiresRebuild,
 			LoosensOnly:     loosensOnly,
 			DataDependent:   dataDependent,
+			Unfilled:        unfilled,
 		})
 	}
 

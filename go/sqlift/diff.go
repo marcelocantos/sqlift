@@ -48,6 +48,10 @@ type Operation struct {
 	// data: nullable->NOT NULL, new FK or CHECK on an existing table,
 	// new NOT NULL column without DEFAULT. Gated by [AllowDataDependent].
 	DataDependent bool
+	// Unfilled names the columns this op adds whose DEFAULT depends on when
+	// or where it is evaluated, with no [Column.Fill]. [Apply] refuses the
+	// op if the table has rows.
+	Unfilled []string
 }
 
 // MigrationPlan holds an ordered list of operations produced by [Diff].
