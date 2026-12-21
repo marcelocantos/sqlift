@@ -12,7 +12,7 @@ format for cross-language drift detection.
 
 ## Interaction surface catalogue
 
-Snapshot as of v0.19.0.
+Snapshot as of v0.20.0.
 
 ### C API
 
@@ -22,9 +22,9 @@ All functions use `extern "C"` linkage. Data interchange is JSON strings.
 #### Version macros
 
 ```c
-#define SQLIFT_VERSION       "0.19.0"
+#define SQLIFT_VERSION       "0.20.0"
 #define SQLIFT_VERSION_MAJOR 0
-#define SQLIFT_VERSION_MINOR 19
+#define SQLIFT_VERSION_MINOR 20
 #define SQLIFT_VERSION_PATCH 0
 ```
 
@@ -179,7 +179,8 @@ Table fields: `name`, `columns`, `foreign_keys`, `check_constraints`,
 `pk_constraint_name`, `without_rowid`, `strict`, `raw_sql`.
 
 Column fields: `name`, `type`, `notnull`, `default_value`, `pk`, `collation`,
-`generated` (0/2/3), `generated_expr`.
+`generated` (0/2/3), `generated_expr`, `fill` (optional, input only: the value
+of the rows already there when a migration adds the column).
 
 ForeignKey fields: `constraint_name`, `from_columns`, `to_table`, `to_columns`,
 `on_update`, `on_delete`.
@@ -479,9 +480,9 @@ runnable Go examples.
 true`; `Apply()` rejects them unless `SQLIFT_ALLOW_DATA_DEPENDENT` is set.
 The error type is unchanged; the call-site differs. Two opt-in flags
 (`SQLIFT_ALLOW_LOOSEN`, `SQLIFT_ALLOW_DATA_DEPENDENT`) are additive. Later
-minors through this snapshot (v0.19.0) added virtual-table ops, richer
+minors through this snapshot (v0.20.0) added virtual-table ops, richer
 apply-error messages, Postgres through `sqlift_db_wrap_exec`, and
-`sqlift_schema_hash_v1` as additive surface. Four consecutive minor releases
+`sqlift_schema_hash_v1` and a column's `fill` as additive surface. Four consecutive minor releases
 with no breaking changes are needed before 1.0 eligibility.
 
 ## Out of scope for 1.0

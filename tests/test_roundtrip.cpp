@@ -248,3 +248,174 @@ TEST_CASE("sqlift_schema_hash_v1 keeps the pre-v2 digest") {
     CStr hash(sqlift_schema_hash_v1(schema_str.c_str(), &et, &em));
     CHECK(hash.str() == "e712ade60030bfb83109e2bc49ba2d6d3025ade275dffde2a33ea5279dc99c13");
 }
+
+// --- Defaults that are expressions -----------------------------------------
+
+namespace {
+
+// Rows of t as "a|b" lines, after migrating `from` (with `rows`) to `to`.
+std::string migrated(const std::string& from, const std::string& rows, const std::string& to,
+                     const std::string& select, json fill = nullptr,
+                     unsigned int allow = SQLIFT_ALLOW_ALL) {
+    TestDB db;
+    db.exec(from.c_str());
+    db.exec(rows.c_str());
+    auto desired = json::parse(parse_schema(to.c_str()));
+    if (!fill.is_null()) {
+        for (auto& col : desired["tables"]["t"]["columns"]) {
+            if (fill.contains(col["name"])) col["fill"] = fill[col["name"]];
+        }
+    }
+    apply_plan(db.db, diff_schemas(extract_schema(db.db), desired.dump()), allow);
+    // Migrated means migrated: the next diff finds nothing left to do.
+    CHECK(json::parse(diff_schemas(extract_schema(db.db), parse_schema(to.c_str())))
+              ["operations"].empty());
+    return db.query_text(("SELECT group_concat(" + select + ", ';') FROM t").c_str());
+}
+
+}  // namespace
+
+TEST_CASE("roundtrip: a column with any default can be added to a table that has rows") {
+    const std::string from = "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT);";
+    const std::string rows = "INSERT INTO t VALUES (1, 'a'), (2, 'b')";
+    struct Case { const char* def; const char* value; bool rebuilt; };
+    for (const Case& c : std::initializer_list<Case>{
+             // Written as constants: SQLite adds the column in place.
+             {"5", "5", false}, {"-5", "-5", false}, {"+5", "5", false}, {"- 1.5", "-1.5", false},
+             {"'it''s'", "it's", false}, {"x'41'", "A", false}, {"TRUE", "1", false},
+             {"word", "word", false}, {"\"two words\"", "two words", false}, {"(7)", "7", false},
+             // Expressions: SQLite refuses to add them to a table with rows.
+             {"('a' || 'b')", "ab", true}, {"(1 + 2)", "3", true}, {"(abs(-4))", "4", true},
+             {"(CASE WHEN 1 THEN 'x' ELSE 'y' END)", "x", true},
+             {"(length(CURRENT_TIMESTAMP))", "19", true}}) {
+        CAPTURE(c.def);
+        for (std::string added : {" DEFAULT ", " NOT NULL DEFAULT "}) {
+            const std::string to = "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT, n" +
+                                   added + c.def + ");";
+            const auto plan = json::parse(diff_schemas(parse_schema(from.c_str()),
+                                                       parse_schema(to.c_str())));
+            REQUIRE(plan["operations"].size() == 1);
+            CHECK(plan["operations"][0]["type"] == (c.rebuilt ? "RebuildTable" : "AddColumn"));
+            CHECK(migrated(from, rows, to, "id || v || CAST(n AS TEXT)") ==
+                  std::string("1a") + c.value + ";2b" + c.value);
+        }
+    }
+    // The three words that are not constants, in any case.
+    for (std::string word : {"CURRENT_TIMESTAMP", "current_date", "Current_Time"}) {
+        CAPTURE(word);
+        CHECK(migrated(from, rows, "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT, n TEXT NOT NULL"
+                       " DEFAULT " + word + ");", "id || (length(n) > 7)") == "11;21");
+    }
+}
+
+TEST_CASE("roundtrip: a default evaluated anew for each row stays so") {
+    TestDB db;
+    db.exec("CREATE TABLE t (id INTEGER PRIMARY KEY); INSERT INTO t VALUES (1), (2), (3)");
+    apply_plan(db.db, diff_schemas(extract_schema(db.db), parse_schema(
+        "CREATE TABLE t (id INTEGER PRIMARY KEY, u BLOB NOT NULL DEFAULT (randomblob(16)));")));
+    CHECK(db.query_int64("SELECT count(DISTINCT u) FROM t WHERE length(u) = 16") == 3);
+}
+
+TEST_CASE("roundtrip: an expression default is added to every kind of table") {
+    // Its indexes, triggers and the views over it come through the rebuild.
+    TestDB db;
+    db.exec("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT, g TEXT AS (v || '!') STORED) STRICT;"
+            "CREATE INDEX t_v ON t (v); CREATE VIEW w AS SELECT v FROM t;"
+            "CREATE TABLE seen (v TEXT);"
+            "CREATE TRIGGER t_ai AFTER INSERT ON t BEGIN INSERT INTO seen VALUES (new.v); END;"
+            "CREATE TABLE k (a TEXT PRIMARY KEY, b TEXT) WITHOUT ROWID;"
+            "INSERT INTO t (id, v) VALUES (1, 'a'); INSERT INTO k VALUES ('x', 'y')");
+    const char* to =
+        "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT, g TEXT AS (v || '!') STORED,"
+        " n TEXT NOT NULL DEFAULT (lower('N'))) STRICT;"
+        "CREATE INDEX t_v ON t (v); CREATE VIEW w AS SELECT v FROM t;"
+        "CREATE TABLE seen (v TEXT);"
+        "CREATE TRIGGER t_ai AFTER INSERT ON t BEGIN INSERT INTO seen VALUES (new.v); END;"
+        "CREATE TABLE k (a TEXT PRIMARY KEY, b TEXT, n TEXT DEFAULT (lower('N'))) WITHOUT ROWID;";
+    apply_plan(db.db, diff_schemas(extract_schema(db.db), parse_schema(to)));
+    CHECK(db.query_text("SELECT v || g || n FROM t") == "aa!n");
+    CHECK(db.query_text("SELECT a || b || n FROM k") == "xyn");
+    db.exec("INSERT INTO t (id, v) VALUES (2, 'b')");
+    CHECK(db.query_text("SELECT group_concat(v) FROM seen") == "a,b");
+    CHECK(db.query_text("SELECT group_concat(v) FROM w") == "a,b");
+    CHECK(json::parse(diff_schemas(extract_schema(db.db), parse_schema(to)))["operations"].empty());
+}
+
+TEST_CASE("diff: a NOT NULL column whose default is NULL depends on the rows") {
+    const auto plan = diff_schemas(parse_schema("CREATE TABLE t (id INTEGER PRIMARY KEY);"),
+        parse_schema("CREATE TABLE t (id INTEGER PRIMARY KEY, n TEXT NOT NULL DEFAULT null);"));
+    CHECK(plan_has_data_dependent(plan));
+}
+
+TEST_CASE("roundtrip: a column's fill gives each existing row its own value") {
+    const std::string from = "CREATE TABLE t (id INTEGER PRIMARY KEY, who TEXT);";
+    const std::string rows = "INSERT INTO t VALUES (1, 'x'), (2, 'y')";
+    const std::string def = "site TEXT NOT NULL DEFAULT ('here')";
+    // Wherever the column goes, and whatever its default: a constant one
+    // would otherwise be added in place, to every row alike.
+    for (std::string to : {"CREATE TABLE t (id INTEGER PRIMARY KEY, who TEXT, " + def + ");",
+                           "CREATE TABLE t (id INTEGER PRIMARY KEY, " + def + ", who TEXT);",
+                           std::string("CREATE TABLE t (id INTEGER PRIMARY KEY, who TEXT, "
+                                       "site TEXT NOT NULL DEFAULT 'here');"),
+                           std::string("CREATE TABLE t (id INTEGER PRIMARY KEY, who TEXT, "
+                                       "site TEXT NOT NULL);")}) {
+        CAPTURE(to);
+        CHECK(migrated(from, rows, to, "id || who || site", {{"site", "upper(t.who)"}}) ==
+              "1xX;2yY");
+    }
+    // A row the expression has nothing for stops the migration, and changes
+    // nothing.
+    TestDB db;
+    db.exec((from + rows).c_str());
+    auto desired = json::parse(parse_schema(
+        ("CREATE TABLE t (id INTEGER PRIMARY KEY, who TEXT, " + def + ");").c_str()));
+    desired["tables"]["t"]["columns"][2]["fill"] = "CASE who WHEN 'x' THEN 'X' END";
+    const auto before = extract_schema(db.db);
+    const auto plan = diff_schemas(before, desired.dump());
+    CHECK_THROWS_WITH(apply_plan(db.db, plan, SQLIFT_ALLOW_ALL), doctest::Contains("NOT NULL"));
+    CHECK(extract_schema(db.db) == before);
+    CHECK(db.query_int64("SELECT count(*) FROM t") == 2);
+    // It is no part of the schema: the hash and the comparison leave it out,
+    // and a column that is there already keeps its values.
+    auto there = json::parse(before);
+    there["tables"]["t"]["columns"][1]["fill"] = "'lost'";
+    CHECK(schema_hash(there.dump()) == schema_hash(before));
+    CHECK(json::parse(diff_schemas(before, there.dump()))["operations"].empty());
+}
+
+TEST_CASE("roundtrip: a rebuild in the caller's transaction never deletes the rows that refer to the table") {
+    // Dropping the old table deletes its rows, and with foreign keys on that
+    // reaches the rows that refer to them. The switch that prevents it does
+    // nothing inside a transaction.
+    const char* to = "CREATE TABLE t (id INTEGER PRIMARY KEY, n TEXT DEFAULT (lower('N')));"
+                     "CREATE TABLE child (id INTEGER PRIMARY KEY, t INTEGER REFERENCES T(id) ON DELETE ";
+    for (std::string action : {"CASCADE", "SET NULL", "NO ACTION"}) {
+        for (bool inside : {true, false}) {
+            CAPTURE(action);
+            CAPTURE(inside);
+            TestDB db;
+            db.exec(("CREATE TABLE t (id INTEGER PRIMARY KEY);"
+                     "CREATE TABLE child (id INTEGER PRIMARY KEY, t INTEGER REFERENCES T(id) ON DELETE " +
+                     action + "); PRAGMA foreign_keys = ON;"
+                     "INSERT INTO t VALUES (1); INSERT INTO child VALUES (10, 1)").c_str());
+            const auto plan = diff_schemas(extract_schema(db.db), parse_schema((to + action + ");").c_str()));
+            if (inside) db.exec("BEGIN");
+            bool done = true;
+            try { apply_plan(db.db, plan); } catch (const std::runtime_error&) { done = false; }
+            CHECK(done == !inside);
+            if (inside) db.exec("COMMIT");
+            CHECK(db.query_int64("SELECT count(*) FROM child WHERE t = 1") == 1);
+            CHECK(db.query_int64("PRAGMA foreign_keys") == 1);
+        }
+    }
+}
+
+TEST_CASE("diff: a table made from JSON without its SQL keeps the brackets of an expression default") {
+    auto desired = json::parse(parse_schema(
+        "CREATE TABLE t (id INTEGER PRIMARY KEY, n TEXT DEFAULT (lower('N')), k INT DEFAULT -5);"));
+    desired["tables"]["t"]["raw_sql"] = "";
+    TestDB db;
+    apply_plan(db.db, diff_schemas(extract_schema(db.db), desired.dump()));
+    db.exec("INSERT INTO t (id) VALUES (1)");
+    CHECK(db.query_text("SELECT n || k FROM t") == "n-5");
+}

@@ -431,6 +431,12 @@ When the only change to a table is appending new nullable columns (or NOT NULL
 columns with a DEFAULT value), sqlift uses `ALTER TABLE ... ADD COLUMN`. This
 is fast and does not touch existing data.
 
+SQLite adds a column in place only when its DEFAULT is a literal. One with an
+expression (`DEFAULT (lower('N'))`) or `CURRENT_TIMESTAMP`, `CURRENT_DATE` or
+`CURRENT_TIME` it refuses as soon as the table has a row, so for those sqlift
+plans a rebuild, whether there are rows or not. That needs
+`SQLIFT_ALLOW_REBUILD`.
+
 ### 12-step table rebuild
 
 For any other table modification -- removing a column, changing a type, changing
@@ -452,7 +458,14 @@ recommended [12-step table rebuild](https://www.sqlite.org/lang_altertable.html)
 
 Data in columns that exist in both the old and new schemas is preserved.
 Columns that only exist in the old schema are dropped. New columns get their
-DEFAULT value (or NULL if no default is specified).
+DEFAULT value (or NULL if no default is specified), evaluated in the database
+being migrated. To give the rows already there another value, set the column's
+`fill` in the desired schema's JSON (`Column.Fill` in Go).
+
+Step 1 cannot take effect inside a transaction. There, with foreign keys on,
+dropping the old table would carry out `ON DELETE CASCADE`, `SET NULL` or
+`SET DEFAULT` on the rows that refer to it, so `sqlift_apply()` refuses the
+rebuild of a table that has such children. Migrate outside the transaction.
 
 ### Indexes, views, and triggers
 

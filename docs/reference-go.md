@@ -356,12 +356,15 @@ type Column struct {
     Collation     string        // e.g. "NOCASE". Empty = default (BINARY).
     Generated     GeneratedType // Normal, Virtual, or Stored.
     GeneratedExpr string        // e.g. "first_name || ' ' || last_name". Empty if not generated.
+    Fill          string        // Value for the rows already there when a migration adds the column.
 }
 
 func (c Column) Equal(o Column) bool
 ```
 
-`Equal` compares all eight fields.
+`Equal` compares every field but `Fill`. Set `Fill` on a column of the desired
+schema: an SQL expression over the table as it was. Empty, the rows already
+there take the column's DEFAULT. SQLite only.
 
 ---
 

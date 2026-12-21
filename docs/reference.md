@@ -10,9 +10,9 @@ background, see [Guide](guide.md).
 ## Version macros
 
 ```c
-#define SQLIFT_VERSION       "0.19.0"
+#define SQLIFT_VERSION       "0.20.0"
 #define SQLIFT_VERSION_MAJOR 0
-#define SQLIFT_VERSION_MINOR 19
+#define SQLIFT_VERSION_MINOR 20
 #define SQLIFT_VERSION_PATCH 0
 ```
 
@@ -521,6 +521,7 @@ out of `tables`.
 | `collation` | string | e.g. `"NOCASE"`. Empty = default (BINARY). |
 | `generated` | int | 0 = normal, 2 = virtual, 3 = stored |
 | `generated_expr` | string | e.g. `"first_name \|\| ' ' \|\| last_name"`. Empty if not generated. |
+| `fill` | string | Optional, SQLite only. Set it on a column of the desired schema: an SQL expression over the table as it was (`"upper(who)"`), which gives each row already there its value when the migration adds the column, by a rebuild. Without it those rows take the DEFAULT. Not part of the schema: neither the diff nor the hash compares it, and on a column the table already has it does nothing. |
 
 **Table fields:**
 

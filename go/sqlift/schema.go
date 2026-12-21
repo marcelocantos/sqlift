@@ -29,9 +29,14 @@ type Column struct {
 	Collation     string        `json:"collation"`      // e.g. "NOCASE"; empty = default (BINARY).
 	Generated     GeneratedType `json:"generated"`      // Normal, Virtual, or Stored.
 	GeneratedExpr string        `json:"generated_expr"` // e.g. "first_name || ' ' || last_name"; empty if not generated.
+	// Fill, set on a column of the desired schema, is an expression over the
+	// table as it was that gives each row already there its value when a
+	// migration adds the column. Empty: the rows take the DEFAULT. Excluded
+	// from Equal and Hash. SQLite only.
+	Fill string `json:"fill,omitempty"`
 }
 
-// Equal returns true if all column fields match.
+// Equal returns true if all column fields but Fill match.
 func (c Column) Equal(o Column) bool {
 	return c.Name == o.Name &&
 		c.Type == o.Type &&
