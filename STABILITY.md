@@ -12,7 +12,7 @@ format for cross-language drift detection.
 
 ## Interaction surface catalogue
 
-Snapshot as of v0.20.0.
+Snapshot as of v0.21.0.
 
 ### C API
 
@@ -22,9 +22,9 @@ All functions use `extern "C"` linkage. Data interchange is JSON strings.
 #### Version macros
 
 ```c
-#define SQLIFT_VERSION       "0.20.0"
+#define SQLIFT_VERSION       "0.21.0"
 #define SQLIFT_VERSION_MAJOR 0
-#define SQLIFT_VERSION_MINOR 20
+#define SQLIFT_VERSION_MINOR 21
 #define SQLIFT_VERSION_PATCH 0
 ```
 
@@ -123,6 +123,7 @@ not yet configurable.
 #### Core functions
 
 ```c
+sqlite3* sqlift_open_scratch(char** err_msg);
 char*   sqlift_parse(const char* ddl, int* err_type, char** err_msg);
 char*   sqlift_extract(sqlift_db* db, int* err_type, char** err_msg);
 char*   sqlift_diff(const char* current_json, const char* desired_json,
@@ -481,13 +482,16 @@ runnable Go examples.
 true`; `Apply()` rejects them unless `SQLIFT_ALLOW_DATA_DEPENDENT` is set.
 The error type is unchanged; the call-site differs. Two opt-in flags
 (`SQLIFT_ALLOW_LOOSEN`, `SQLIFT_ALLOW_DATA_DEPENDENT`) are additive. Later
-minors through this snapshot (v0.20.0) added virtual-table ops, richer
+minors through this snapshot (v0.21.0) added virtual-table ops, richer
 apply-error messages, Postgres through `sqlift_db_wrap_exec`, and
 `sqlift_schema_hash_v1` and a column's `fill` as additive surface. v0.20.0
 also refuses to rebuild a table that has rows for a new column whose DEFAULT
 depends on when or where it is evaluated, unless the column has a `fill`, and
 a rebuild keeps rowids and the AUTOINCREMENT high-water mark and leaves views
-and triggers elsewhere alone (no `DropView`/`CreateView` pairs for them). Four consecutive minor releases
+and triggers elsewhere alone (no `DropView`/`CreateView` pairs for them). v0.21.0
+adds `sqlift_open_scratch` and runs `sqlift_parse` in a sandboxed scratch
+database (additive; DDL that attached a file or loaded an extension is now
+refused). Four consecutive minor releases
 with no breaking changes are needed before 1.0 eligibility.
 
 ## Out of scope for 1.0

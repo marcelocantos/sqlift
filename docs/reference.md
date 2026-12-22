@@ -10,9 +10,9 @@ background, see [Guide](guide.md).
 ## Version macros
 
 ```c
-#define SQLIFT_VERSION       "0.20.0"
+#define SQLIFT_VERSION       "0.21.0"
 #define SQLIFT_VERSION_MAJOR 0
-#define SQLIFT_VERSION_MINOR 20
+#define SQLIFT_VERSION_MINOR 21
 #define SQLIFT_VERSION_PATCH 0
 ```
 
@@ -148,6 +148,18 @@ error. Returns an empty string if the query produces no rows.
 ---
 
 ## Core functions
+
+### `sqlift_open_scratch`
+
+```c
+sqlite3* sqlift_open_scratch(char** err_msg);
+```
+
+Open an empty in-memory database fit to run SQL from elsewhere: no ATTACH or
+VACUUM INTO, a short list of pragmas, no extensions, only the functions SQLite
+lets an untrusted schema call, nothing created outside `main`, values and
+statements up to 8 MiB, defensive mode, untrusted schema, bounded run time.
+`sqlift_parse` runs its DDL in one. Close with `sqlite3_close`.
 
 ### `sqlift_parse`
 
