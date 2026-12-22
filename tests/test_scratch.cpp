@@ -97,3 +97,68 @@ TEST_CASE("scratch: sqlift_open_scratch hands back such a database") {
     sqlite3_close(db);
     CHECK_FALSE(fs::exists(path));
 }
+
+TEST_CASE("scratch: no value or statement is longer than 8 MiB") {
+    // SQLite's own bound is a gigabyte, which zeroblob() reaches unasked.
+    CHECK_FALSE(parse_error("SELECT zeroblob(1000000000)").empty());
+    CHECK_FALSE(parse_error("SELECT randomblob(9000000)").empty());
+    CHECK_FALSE(parse_error("CREATE TABLE t (id INTEGER PRIMARY KEY, b);"
+                            "INSERT INTO t (b) VALUES (zeroblob(9000000))").empty());
+    CHECK_FALSE(parse_error("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT DEFAULT '" +
+                            std::string(9 << 20, 'x') + "')").empty());
+    // A schema with a long statement and value is far short of it.
+    CHECK(parse_error("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT DEFAULT '" +
+                      std::string(1 << 20, 'x') + "');"
+                      "INSERT INTO t (v) VALUES (zeroblob(1000000)); DELETE FROM t;").empty());
+}
+
+namespace {
+
+void app_function(sqlite3_context* ctx, int, sqlite3_value**) { sqlite3_result_int(ctx, 1); }
+
+// As an application's auto-extension would: one function that says it is
+// innocuous, one that does not (as readfile, writefile and edit do not),
+// and one of SQLite's names taken over without saying so.
+int register_app_functions(sqlite3* db, char**, const void*) {
+    sqlite3_create_function(db, "app_pure", 0, SQLITE_UTF8 | SQLITE_INNOCUOUS | SQLITE_DETERMINISTIC,
+                            nullptr, app_function, nullptr, nullptr);
+    sqlite3_create_function(db, "app_effect", 0, SQLITE_UTF8, nullptr, app_function, nullptr, nullptr);
+    sqlite3_create_function(db, "upper", 1, SQLITE_UTF8, nullptr, app_function, nullptr, nullptr);
+    return SQLITE_OK;
+}
+
+}  // namespace
+
+TEST_CASE("scratch: only a function an untrusted schema could call is called") {
+    using Entry = void (*)();
+    const auto entry = reinterpret_cast<Entry>(register_app_functions);
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#endif
+    const int registered = sqlite3_auto_extension(entry);
+#if defined(__APPLE__)
+    if (registered != SQLITE_OK) {
+        // Apple's SQLite takes no auto-extension, so nothing is on a
+        // connection before it is opened; the Linux run of the gate, and
+        // sqlpipe's suite on its own SQLite, test the rule.
+        MESSAGE("Apple's SQLite refuses auto-extensions: this platform has none to refuse");
+        return;
+    }
+#endif
+    REQUIRE(registered == SQLITE_OK);
+    const auto pure = parse_error("CREATE TABLE t (id INTEGER PRIMARY KEY); SELECT app_pure()");
+    const auto effect = parse_error("CREATE TABLE t (id INTEGER PRIMARY KEY); SELECT app_effect()");
+    const auto upper = parse_error("CREATE TABLE t (id INTEGER PRIMARY KEY); SELECT upper('x')");
+    const auto lower = parse_error("CREATE TABLE t (id INTEGER PRIMARY KEY); SELECT lower('x')");
+    sqlite3_cancel_auto_extension(entry);
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
+    CHECK(pure.empty());
+    CHECK(effect.find("not authorized") != std::string::npos);
+    CHECK_FALSE(upper.empty());
+    CHECK(lower.empty());
+    // Without it, SQLite's own upper() is called again.
+    CHECK(parse_error("CREATE TABLE t (id INTEGER PRIMARY KEY); SELECT upper('x')").empty());
+}
