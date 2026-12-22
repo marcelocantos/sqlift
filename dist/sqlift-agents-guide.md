@@ -87,7 +87,8 @@ enum sqlift_error_type {
 | `sqlift_db_open(path, flags, &et, &em)` | `sqlift_db*` | Open a database. NULL on error. |
 | `sqlift_db_close(db)` | void | Close a database handle. |
 | `sqlift_db_exec(db, sql, &em)` | int | Execute SQL with no result. 0 = success. |
-| `sqlift_parse(ddl, &et, &em)` | `char*` | Parse DDL → schema JSON. NULL on error. |
+| `sqlift_parse(ddl, &et, &em)` | `char*` | Parse DDL → schema JSON. NULL on error. The DDL runs in a scratch database from `sqlift_open_scratch`, so it cannot attach or write a file. |
+| `sqlift_open_scratch(&em)` | `sqlite3*` | An in-memory database for SQL from elsewhere: no ATTACH/DETACH or VACUUM INTO, a short list of pragmas, no extensions, nothing outside main, defensive mode, untrusted schema, bounded run time. Close with `sqlite3_close`. |
 | `sqlift_extract(db, &et, &em)` | `char*` | Extract schema from live DB → JSON. |
 | `sqlift_diff(cur, des, &et, &em)` | `char*` | Diff two schema JSONs → plan JSON. |
 | `sqlift_apply(db, plan, opts, &et, &em)` | int | Apply plan JSON to DB. 0 = success. `opts.allow` is a bitmask of `SQLIFT_ALLOW_*`; 0 = strictest. |
